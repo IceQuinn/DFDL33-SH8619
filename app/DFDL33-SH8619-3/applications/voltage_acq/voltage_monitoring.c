@@ -104,8 +104,8 @@ int over_voltage_check(over_voltage *p_over_voltage)
 
     uint32_t setting = *p_over_voltage->u_oversetting;
     uint32_t t_setting = RELAY_MIN_T_DELAY;
-    if(*p_over_voltage->t_setting > t_setting)
-        t_setting = *p_over_voltage->t_setting;
+    if(*p_over_voltage->t_setting * 1000 > t_setting)
+        t_setting = *p_over_voltage->t_setting * 1000;
 
     uint16_t event = p_over_voltage->event;
 

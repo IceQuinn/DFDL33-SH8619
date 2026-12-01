@@ -20,6 +20,7 @@
 #include "uart_def.h"
 #include "user_rtc.h"
 #include "event_data_deal.h"
+#include <string.h>
 
 #define INV_DATA_PORT_COUNT                3U
 #define INV_DATA_PERIODIC_POINT_COUNT     18U
@@ -190,6 +191,39 @@ static const char *g_inv_data_i_name[ENUM_PHASE_MAX] = {"Ia", "Ib", "Ic"}; /* �
 static const char *g_inv_data_p_name[ENUM_PMAX] = {"Pa", "Pb", "Pc", "Pt"}; /* 分相及总有功功率日志名称。 */
 static const char *g_inv_data_q_name[ENUM_QMAX] = {"Qa", "Qb", "Qc", "Qt"}; /* 分相及总无功功率日志名称。 */
 static const char *g_inv_data_pf_name[ENUM_PFMAX] = {"PFa", "PFb", "PFc", "PFt"}; /* 分相及总功率因数日志名称。 */
+
+/* 通信状态判断 */
+#define INV_COMM_OK     0
+#define INV_COMM_ERR    1
+
+uint8_t comm_status[INVERTER_ARCHIVE_MAX_COUNT] = {0};
+uint8_t comm_err_cnt[INVERTER_ARCHIVE_MAX_COUNT] = {0};
+
+void is_comm_ok(uint8_t inv_index)
+{
+    if (inv_index >= INVERTER_ARCHIVE_MAX_COUNT) return;
+
+    comm_status[inv_index]  = INV_COMM_OK;
+    comm_err_cnt[inv_index] = 0;
+}
+
+void is_comm_err(uint8_t inv_index)
+{
+    if (inv_index >= INVERTER_ARCHIVE_MAX_COUNT) return;
+
+    if(comm_err_cnt[inv_index] < ctu_cfg.comm_err_daily_max_count)
+    {
+        ++comm_err_cnt[inv_index];
+        if(comm_err_cnt[inv_index] < ctu_cfg.comm_err_daily_max_count)
+        {
+            comm_status[inv_index]  = INV_COMM_ERR;
+        }
+    }
+    else{
+        comm_status[inv_index]  = INV_COMM_ERR;
+    }
+}
+
 
 /* 从只读端口配置表取得当前状态机对应的串口编号。 */
 static uint16_t inv_data_uart_no(const Inv_Data_Port_Context_t *context)
@@ -1807,6 +1841,7 @@ static void inv_forward_handle_response(Inv_Data_Port_Context_t *context)
     /* 地址、功能码或CRC不匹配时丢弃本帧并继续等待，避免把前一事务迟到回复转错。 */
     if(inv_forward_response_matches(&context->forward_active, frame, frame_len) != RT_TRUE) {
         rt_kprintf("%s uart[%d] ignored unmatched frame while forwarding for uart[%d]\n", get_char_time(), inv_data_uart_no(context), secondary_uart_no);
+        is_comm_err(context->active_archive_index); //通讯异常
         return;
     }
     /* 最终检查与提交发送互斥；新请求已登记时，即使旧回复刚收到也不转回。 */
@@ -1814,6 +1849,7 @@ static void inv_forward_handle_response(Inv_Data_Port_Context_t *context)
     if(context->forward_superseded == RT_TRUE) {
         rt_mutex_release(&context->forward_reply_mutex);
         inv_forward_finish(context); /* 丢弃旧回复，但保留最新待发送缓存。 */
+        is_comm_err(context->active_archive_index); //通讯异常
         return;
     }
     written_size = uart_mgmt_write(secondary_uart_no, frame, frame_len); /* 已开始发送的回复无法撤回。 */
@@ -1823,6 +1859,7 @@ static void inv_forward_handle_response(Inv_Data_Port_Context_t *context)
         rt_kprintf("%s uart[%d] forward reply to uart[%d] failed, expected[%d], sent[%d]\n", get_char_time(), inv_data_uart_no(context), secondary_uart_no, frame_len, written_size);
     }
     inv_forward_finish(context);
+    is_comm_ok(context->active_archive_index);
 }
 
 /* 当前第一路空闲且获得转发机会时，从队列取一帧发送并进入独占等待状态。 */
@@ -1883,6 +1920,7 @@ static void inv_data_handle_response(Inv_Data_Port_Context_t *context)
        (register_count == context->active.read.reg_count) &&
        (inv_data_store_active_values(context, registers) == RT_TRUE)) {
 //        rt_kprintf("%s uart[%d] archive[%d] saved data[%s], values[%d]\n", get_char_time(), inv_data_uart_no(context), context->active_archive_index + 1, context->active.read.points[0].name, context->active.read.point_count);
+        is_comm_ok(context->active_archive_index);
     }
      /* 收到报文但解析或数据转换失败时，本次请求立即结束，不再继续计算超时。 */
      else {
@@ -1891,10 +1929,11 @@ static void inv_data_handle_response(Inv_Data_Port_Context_t *context)
         rt_kprintf("%s uart[%d] archive[%d] data[%s] reply rejected: %s, exception[%d]\n", get_char_time(), inv_data_uart_no(context), context->active_archive_index + 1, context->active.read.points[0].name, modbus_m_parse_result_text(result), exception_code);
         inv_data_invalidate_active_point(context);
 
-        //通信异常事件发送
-        EventTime event_time;
-        Get_EventTime(&event_time);
-        Send_CommErrEvent_Data(event_time, event_time, context->active_archive_index);
+//        //通信异常事件发送
+//        EventTime event_time;
+//        Get_EventTime(&event_time);
+//        Send_CommErrEvent_Data(event_time, event_time, context->active_archive_index);
+        is_comm_err(context->active_archive_index); //通讯异常
      }
 
     inv_data_finish_active_point(context);
@@ -2117,6 +2156,9 @@ static void inv_control_handle_response(Inv_Data_Port_Context_t *context)
     if(parse_result == MODBUS_M_PARSE_OK) {
         control_result = INV_CONTROL_RESULT_OK;
         inv_control_invalidate_cached_value(context);
+
+        is_comm_ok(context->active_archive_index);
+
         rt_kprintf("%s uart[%d] archive[%d] control[%s] write finished, value[%d]\n", get_char_time(), inv_data_uart_no(context), context->active_archive_index + 1, context->active.control.name, context->active.control.request.value);
     }
     /* 从站异常响应需要保留异常码，便于上层转换成自己的应答状态。 */
@@ -2124,10 +2166,11 @@ static void inv_control_handle_response(Inv_Data_Port_Context_t *context)
         control_result = INV_CONTROL_RESULT_DEVICE_EXCEPTION;
         rt_kprintf("%s uart[%d] archive[%d] control[%s] device exception[%d]\n", get_char_time(), inv_data_uart_no(context), context->active_archive_index + 1, context->active.control.name, exception_code);
 
-        //通信异常事件发送
-        EventTime event_time;
-        Get_EventTime(&event_time);
-        Send_CommErrEvent_Data(event_time, event_time, context->active_archive_index);
+//        //通信异常事件发送
+//        EventTime event_time;
+//        Get_EventTime(&event_time);
+//        Send_CommErrEvent_Data(event_time, event_time, context->active_archive_index);
+        is_comm_err(context->active_archive_index); //通讯异常
     }
     /* 已收到但不能匹配本次写请求的报文直接结束，不再继续计算超时。 */
     else {
@@ -2135,10 +2178,11 @@ static void inv_control_handle_response(Inv_Data_Port_Context_t *context)
         inv_control_invalidate_cached_value(context); /* 写请求可能已经执行，旧控制值不能继续视为有效。 */
         rt_kprintf("%s uart[%d] archive[%d] control[%s] reply rejected: %s\n", get_char_time(), inv_data_uart_no(context), context->active_archive_index + 1, context->active.control.name, modbus_m_parse_result_text(parse_result));
 
-        //通信异常事件发送
-        EventTime event_time;
-        Get_EventTime(&event_time);
-        Send_CommErrEvent_Data(event_time, event_time, context->active_archive_index);
+//        //通信异常事件发送
+//        EventTime event_time;
+//        Get_EventTime(&event_time);
+//        Send_CommErrEvent_Data(event_time, event_time, context->active_archive_index);
+        is_comm_err(context->active_archive_index); //通讯异常
     }
 
     inv_control_push_result(&context->active.control.request, control_result, exception_code);
@@ -2189,6 +2233,7 @@ static void inv_control_handle_prereg_response(Inv_Data_Port_Context_t *context)
         rt_kprintf("%s uart[%d] archive[%d] prereg[%s] %d/%d write finished, value[%d], wait %dms\n", get_char_time(), inv_data_uart_no(context), context->active_archive_index + 1, active->prereg_name, (int)finished, (int)active->prereg_count, block->write_default_val, (int)wait_ticks);
         context->request_tick = rt_tick_get();
         context->state = INV_DATA_PORT_WAIT_CONTROL_DELAY;
+        is_comm_ok(context->active_archive_index);
         return;
     }
 
@@ -2204,6 +2249,7 @@ static void inv_control_handle_prereg_response(Inv_Data_Port_Context_t *context)
 
     inv_control_push_result(&context->active.control.request, control_result, exception_code);
     inv_control_finish(context);
+    is_comm_err(context->active_archive_index); //通讯异常
 }
 
 /* 前置写1秒内没有收到响应时按超时结束本次控制，不再下发实际控制。 */
@@ -2237,6 +2283,7 @@ static void inv_data_process_port(Inv_Data_Port_Context_t *context, rt_tick_t no
             else {
                 inv_data_handle_response(context);
             }
+
             return;
         }
 
@@ -2262,10 +2309,11 @@ static void inv_data_process_port(Inv_Data_Port_Context_t *context, rt_tick_t no
                 inv_data_finish_active_point(context);
             }
 
-            //通信异常事件发送
-            EventTime event_time;
-            Get_EventTime(&event_time);
-            Send_CommErrEvent_Data(event_time, event_time, context->active_archive_index);
+//            //通信异常事件发送
+//            EventTime event_time;
+//            Get_EventTime(&event_time);
+//            Send_CommErrEvent_Data(event_time, event_time, context->active_archive_index);
+            is_comm_err(context->active_archive_index); //通讯异常
         }
         return;
     }
@@ -2850,3 +2898,99 @@ Inv_Data_t *Inv_Data_Get(uint8_t archive_index)
 
     return &g_inv_data[archive_index];
 }
+
+time_t last_check_time = 0;
+int    last_check_mday = -1;
+uint8_t comm_err_act[INVERTER_ARCHIVE_MAX_COUNT] = {0};
+
+void comm_err_monitor_thread_entry(void *param)
+{
+    while (1)
+    {
+        time_t now = time(RT_NULL);
+        if (now == (time_t)-1 || now == 0)
+        {
+            /* RTC未就绪 */
+            rt_thread_mdelay(1000);
+            continue;
+        }
+
+        struct tm tm_now;
+        localtime_r(&now, &tm_now);
+
+        /* 跨天重置 */
+        if (last_check_mday != -1 && last_check_mday != tm_now.tm_mday)
+        {
+            last_check_time = 0;
+            memset(comm_err_cnt, 0, sizeof(comm_err_cnt));
+
+            rt_kprintf("[CommMon] Day changed, counter reset\n");
+        }
+        last_check_mday = tm_now.tm_mday;
+
+        /* 时间窗口判断 */
+        uint32_t cur_sec = (uint32_t)(tm_now.tm_hour * 3600UL + tm_now.tm_min * 60UL + tm_now.tm_sec);
+        if (cur_sec < ctu_cfg.comm_err_start_seconds || cur_sec > ctu_cfg.comm_err_end_seconds)
+        {
+            /* 不在监测窗口 */
+            rt_thread_mdelay(1000);
+            continue;
+        }
+
+        /* 间隔判断 */
+        if (last_check_time != 0)
+        {
+            /* 时间回退保护（如RTC被重新设置） */
+            if (now < last_check_time)
+            {
+                rt_kprintf("[CommMon] Time rollback detected, reset\n");
+                last_check_time = 0;
+            }
+            else
+            {
+                uint32_t diff_sec = (uint32_t)(now - last_check_time);
+                if (diff_sec < ctu_cfg.comm_err_interval_minutes * 60UL)
+                {
+                    /* 间隔未到，1秒后再查 */
+                    rt_thread_mdelay(1000);
+                    continue;
+                }
+            }
+        }
+
+        /* 到达检查点：更新时间戳 */
+        last_check_time = now;
+
+        /* 通信状态判断 */
+        rt_kprintf("[CommMon] Checking comm status at %02d:%02d:%02d\n",
+                   tm_now.tm_hour, tm_now.tm_min, tm_now.tm_sec);
+
+        for(int i = 0; i < INVERTER_ARCHIVE_MAX_COUNT; i++)
+        {
+            if(INV_COMM_ERR == comm_status[i])
+            {
+                if(1 != comm_err_act[i])
+                {
+                    comm_err_act[i] = 1;
+                    //发送事件
+                    EventTime event_time;
+                    Get_EventTime(&event_time);
+                    Send_CommErrEvent_Data(event_time, event_time, i);
+                }
+            }
+            else if(INV_COMM_OK == comm_status[i])
+            {
+                if(0 != comm_err_act[i])
+                {
+                    comm_err_act[i] = 0;
+                }
+            }
+        }
+
+        /* 1秒后进入下一轮 */
+        rt_thread_mdelay(1000);
+    }
+}
+
+
+

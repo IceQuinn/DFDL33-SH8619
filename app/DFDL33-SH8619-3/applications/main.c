@@ -28,6 +28,7 @@
 #include "HJ02C.h"
 #include "upgrade.h"
 #include "event_data_deal.h"
+#include "inv_data.h"
 
 
 /* 应用线程创建参数表。 */
@@ -58,6 +59,8 @@ const user_thread_table_typedef user_thread_table[] = {
     {"hj02c_rx",    hj02c_rx_thread_entry,      RT_NULL, 2048,   14, 10},   /* 蓝牙接收线程 */
     {"upgrade",     upgrade_thread_entry,       RT_NULL, 6144,   18, 10},   /* 升级线程 */
     {"event_data",  Event_Data_Deal_Loop,       RT_NULL, 4096,   29, 10},   /* 事件数据记录线程 */
+    {"inv_comm_err", comm_err_monitor_thread_entry, RT_NULL, 1024, 28, 10},   /* 逆变器通信状态处理 */
+
 };
 
 /* 按线程参数表依次创建并启动全部应用线程。 */

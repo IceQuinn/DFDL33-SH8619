@@ -227,6 +227,8 @@ void Inv_Data_Update_Run_States(void);
 /* 按0～11档案槽位获取实时数据，槽位无效或越界时返回RT_NULL。 */
 Inv_Data_t *Inv_Data_Get(uint8_t archive_index);
 
+void comm_err_monitor_thread_entry(void *param);
+
 #ifdef __cplusplus
 }
 #endif

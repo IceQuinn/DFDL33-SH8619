@@ -102,7 +102,7 @@ void Show_Event_Data(uint8_t event_class, void *p_evt_data)
         return;
     }
 
-    LOG_I("=== %s (class=%d) ===",
+    LOG_I("=== %s (event_class=%d) ===",
           Event_Management[event_class].Event_Name, event_class);
 
     switch(event_class)
@@ -308,7 +308,7 @@ void Show_Event_Data(uint8_t event_class, void *p_evt_data)
             LOG_I("End Time    : 20%02d-%02d-%02d %02d:%02d:%02d",
                   p->end_time.year, p->end_time.month, p->end_time.day,
                   p->end_time.hour, p->end_time.minute, p->end_time.second);
-            LOG_I("PV Inverter Id  : %d", p->inv_id + 1);
+            LOG_I("PV Inverter Id  : %d", p->inv_id);
             break;
         }
 
@@ -889,7 +889,7 @@ void Send_CommErrEvent_Data(EventTime start_time, EventTime end_time, uint8_t in
     rt_memset(&comm_err_event, 0, sizeof(CommErrEvent_t));
     comm_err_event.start_time = start_time;
     comm_err_event.end_time   = end_time;
-    comm_err_event.inv_id     = inv_id;
+    comm_err_event.inv_id     = inv_id + 1;
 
     /* ---------- 递增对应逆变器的通信异常次数 ---------- */
     /* buf布局: Event_Digest_Str + Event_Desc_Str + comm_err_event_cnt[EVENT_MAX_INVERTER_NUM] */
