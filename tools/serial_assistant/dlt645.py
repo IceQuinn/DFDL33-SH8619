@@ -624,6 +624,27 @@ def encode_field(value: Any, definition: Mapping[str, Any]) -> bytes:
     raise ValueError(f"不支持的数据类型：{kind}")
 
 
+def validate_cross_fields(values: Mapping[str, Any], schema: Mapping[str, Any]) -> None:
+    """按结构体声明的跨字段规则校验，规则写在JSON里，新增规则不必改代码。"""
+    rules = schema.get("cross_field_rules")
+    if not isinstance(rules, list):
+        return
+    for rule in rules:
+        if not isinstance(rule, dict):
+            continue
+        earlier = str(rule.get("earlier", ""))
+        later = str(rule.get("later", ""))
+        if earlier not in values or later not in values:
+            continue  # 缺字段由encode逐字段报错，这里不重复报。
+        try:
+            earlier_value = Decimal(str(values[earlier]))
+            later_value = Decimal(str(values[later]))
+        except (InvalidOperation, ValueError):
+            continue  # 非数字由encode_field按字段规则报错。
+        if earlier_value >= later_value:
+            raise ValueError(str(rule.get("message", f"{earlier}必须早于{later}")))
+
+
 @dataclass(frozen=True)
 class DataIdentifierDefinition:
     di: str
@@ -882,6 +903,7 @@ class DataIdentifierRegistry:
             if name not in values:
                 raise ValueError(f"缺少字段：{field_def.get('description', name)}")
             result.extend(encode_field(values[name], field_def))
+        validate_cross_fields(values, schema)
         return bytes(result)
 
     def decode(self, data_identifier: str, payload: bytes, section: str = "read_response") -> list[tuple[str, str, str]]:

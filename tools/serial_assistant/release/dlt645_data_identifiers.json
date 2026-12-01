@@ -439,6 +439,10 @@
         {"name": "end_hhmmss", "description": "监测结束时间（17:00:00写作170000）", "type": "bcd", "length": 3, "byte_order": "little", "decimals": 0, "minimum": 0, "maximum": 235959, "default": "170000"},
         {"name": "interval_minutes", "description": "监测间隔（0为关闭异常统计，单位分钟，两字节BCD上限9999分钟）", "type": "bcd", "length": 2, "byte_order": "little", "decimals": 0, "minimum": 0, "maximum": 9999, "default": "5", "unit": "min"},
         {"name": "daily_max_count", "description": "日发生最大次数（0为不限制，一字节BCD上限99）", "type": "bcd", "length": 1, "byte_order": "little", "decimals": 0, "minimum": 0, "maximum": 99, "default": "3", "unit": "次"}
+      ],
+      "description": "监测窗口必须非空且不跨零点，起始时刻必须早于结束时刻",
+      "cross_field_rules": [
+        {"earlier": "start_hhmmss", "later": "end_hhmmss", "message": "监测窗口必须非空且不跨零点，起始时刻必须早于结束时刻"}
       ]
     }
   },

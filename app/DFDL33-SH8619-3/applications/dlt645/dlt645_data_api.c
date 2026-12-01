@@ -46,7 +46,8 @@
 #define DLT645_COMM_LIMIT_INTERVAL_LEN       2U /* 监测间隔格式NNNN，占2字节BCD，单位秒。 */
 #define DLT645_COMM_LIMIT_COUNT_LEN          1U /* 日发生最大次数格式NN，占1字节BCD。 */
 #define DLT645_COMM_TIME_MAX             235959U /* hhmmss六位BCD最大合法时刻23:59:59。 */
-#define DLT645_COMM_START_SECONDS_MAX     86399U /* 监测起始/结束时间在内存中以一天内秒数保存，最大23:59:59。 */
+#define DLT645_COMM_START_SECONDS_MAX     86399U /* 监测起始时间在内存中以一天内秒数保存，最大23:59:59。 */
+#define DLT645_COMM_END_SECONDS_MAX       86399U /* 监测结束时间在内存中以一天内秒数保存，最大23:59:59。 */
 #define DLT645_COMM_INTERVAL_MAX           9999U /* NNNN为两字节BCD，每字节只存两位十进制数，因此上限是9999分钟而不是65535。 */
 #define DLT645_COMM_COUNT_MAX                99U /* NN为一字节BCD，每字节只存两位十进制数，因此上限是99次而不是255。 */
 #define DLT645_FIRMWARE_VERSION_LEN         32U /* 04800001厂家软件版本号固定占32字节ASCII。 */
@@ -1122,7 +1123,7 @@ rt_err_t dlt645_read_comm_err_limit(const Dlt645PointTypeDef *point, uint32_t id
     {
         return -RT_EINVAL;
     }
-    if(ctu_cfg.comm_err_end_seconds > DLT645_COMM_START_SECONDS_MAX)
+    if(ctu_cfg.comm_err_end_seconds > DLT645_COMM_END_SECONDS_MAX)
     {
         return -RT_EINVAL;
     }
@@ -1192,6 +1193,10 @@ rt_err_t dlt645_write_comm_err_limit(const Dlt645PointTypeDef *point, uint32_t i
        (dlt645_comm_hhmmss_valid((uint32_t)start_hhmmss) != RT_TRUE) ||
        (end_hhmmss < 0) || (end_hhmmss > (int32_t)DLT645_COMM_TIME_MAX) ||
        (dlt645_comm_hhmmss_valid((uint32_t)end_hhmmss) != RT_TRUE)) /* 时分秒任一段越界都不允许写入。 */
+    {
+        return -RT_EINVAL;
+    }
+    if(start_hhmmss >= end_hhmmss) /* 监测窗口必须非空且不跨零点：起始时刻必须早于结束时刻。 */
     {
         return -RT_EINVAL;
     }

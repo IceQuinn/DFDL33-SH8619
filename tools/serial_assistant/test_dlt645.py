@@ -289,6 +289,7 @@ class DLT645Tests(unittest.TestCase):
             {"start_hhmmss": "80000", "end_hhmmss": "170000", "interval_minutes": "5", "daily_max_count": "3"},
         )
         self.assertEqual(payload, bytes.fromhex("00 00 08 00 00 17 05 00 03"))  # 08:00:00、17:00:00、5分钟、3次
+        self.assertIn("起始时刻必须早于结束时刻", definition.write_request["description"])  # 跨字段规则由上位机与固件两侧共同约束。
         self.assertEqual(
             self.registry.decode("04E63001", payload),
             [
@@ -301,9 +302,9 @@ class DLT645Tests(unittest.TestCase):
 
         maximum = self.registry.encode(
             "04E63001",
-            {"start_hhmmss": "235959", "end_hhmmss": "235959", "interval_minutes": "9999", "daily_max_count": "99"},
+            {"start_hhmmss": "0", "end_hhmmss": "235959", "interval_minutes": "9999", "daily_max_count": "99"},
         )
-        self.assertEqual(maximum, bytes.fromhex("59 59 23 59 59 23 99 99 99"))  # 各字段均取BCD满位
+        self.assertEqual(maximum, bytes.fromhex("00 00 00 59 59 23 99 99 99"))  # 起始取一天内最早、结束取最晚，间隔与次数取BCD满位
         for invalid_values in (
             {"start_hhmmss": "240000", "end_hhmmss": "170000", "interval_minutes": "5", "daily_max_count": "3"},
             {"start_hhmmss": "80000", "end_hhmmss": "170000", "interval_minutes": "10000", "daily_max_count": "3"},
@@ -311,6 +312,16 @@ class DLT645Tests(unittest.TestCase):
         ):
             with self.subTest(values=invalid_values):
                 with self.assertRaises(ValueError):
+                    self.registry.encode("04E63001", invalid_values)
+
+    def test_comm_err_limit_rejects_empty_or_reversed_window(self):
+        """起始必须早于结束：反向区间与零长度窗口都不得写入，固件侧同一规则返回写值错误。"""
+        for invalid_values in (
+            {"start_hhmmss": "170000", "end_hhmmss": "80000", "interval_minutes": "5", "daily_max_count": "3"},
+            {"start_hhmmss": "80000", "end_hhmmss": "80000", "interval_minutes": "5", "daily_max_count": "3"},
+        ):
+            with self.subTest(values=invalid_values):
+                with self.assertRaisesRegex(ValueError, "起始时刻必须早于结束时刻"):
                     self.registry.encode("04E63001", invalid_values)
 
     def test_voltage_calibration_write_request(self):
