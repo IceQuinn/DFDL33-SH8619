@@ -29,6 +29,16 @@ typedef enum Ble_Monitor_State
 #define BLE_LINK_THREAD_PRIORITY        25U
 #define BLE_LINK_THREAD_TICK            10U
 
+/* 转发帧尾部附加的信息长度：1字节收发方向加1字节串口号。 */
+#define BLE_LINK_HDR_LEN                2U
+
+/* 尾部方向的取值：01表示装置从串口收到的报文，02表示装置从串口发出的报文。 */
+#define BLE_LINK_DIR_RX                 0x01U
+#define BLE_LINK_DIR_TX                 0x02U
+
+/* 转发帧整帧上限：串口缓冲512字节加尾部2字节，超出部分不转发。 */
+#define BLE_LINK_FRAME_MAX              (512U + BLE_LINK_HDR_LEN)
+
 
 /* 模块初始化：装载监听状态、停止计时并创建计时线程。 */
 void ble_link_init(void);
@@ -45,10 +55,10 @@ uint16_t ble_link_monitor_remain_seconds(void);
 /* 周期调用的计时推进函数，超时后将监听状态自动置为关闭并返回本次是否发生了超时关闭。 */
 rt_bool_t ble_link_monitor_tick(void);
 
-/* 串口收帧钩子：由串口管理线程在业务分发之前调用，监听中直接把原始报文发给蓝牙。 */
+/* 串口收帧钩子：由串口管理线程在业务分发之前调用，监听中把原始报文追加方向01和串口号后发给蓝牙。 */
 void ble_link_capture_rx(uint16_t uart_no, const uint8_t *frame, uint16_t frame_len);
 
-/* 串口发包钩子：由串口管理线程在写入设备成功后调用，监听中直接把原始报文发给蓝牙。 */
+/* 串口发包钩子：由串口管理线程在写入设备成功后调用，监听中把原始报文追加方向02和串口号后发给蓝牙。 */
 void ble_link_capture_tx(uint16_t uart_no, const uint8_t *frame, uint16_t frame_len);
 
 #endif /* APPLICATIONS_BLE_LINK_BLE_LINK_H_ */

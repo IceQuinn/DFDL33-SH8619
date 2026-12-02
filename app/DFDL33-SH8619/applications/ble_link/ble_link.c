@@ -11,7 +11,9 @@
 #include "ble_link.h"
 
 #include <rtthread.h>
+#include <stdlib.h>
 #include "HJ02C.h"
+#include "uart_def.h"
 
 /* 监听状态：只在主工程蓝牙链路模块里保存，不进入ctu_cfg，不写外置Flash。
  * 645写命令在645_sl线程里置位/清位，转发判据由串口管理线程直接读取。 */
@@ -22,6 +24,10 @@ static volatile rt_tick_t g_ble_monitor_start_tick = 0U;
 
 /* 监听计时线程控制块：只在监听中做秒级推进，创建失败时监听不会自动关闭。 */
 static rt_thread_t g_ble_link_thread = RT_NULL;
+
+/* 转发帧暂存区：原始报文加尾部方向与串口号，只有一份静态缓冲，不占用线程栈。
+ * 写入后立即交给hj02c_send，串口收发钩子都在串口管理线程里串行执行，因此不需要额外互斥。 */
+static uint8_t g_ble_frame_buf[BLE_LINK_FRAME_MAX];
 
 /* 监听计时线程入口，前向声明供ble_link_init创建线程时引用。 */
 static void ble_link_thread_entry(void *parameter);
@@ -136,30 +142,39 @@ rt_bool_t ble_link_monitor_tick(void)
     return RT_TRUE;
 }
 
-/* 串口收帧钩子：监听中把原始报文直接交给蓝牙模块发送。 */
-void ble_link_capture_rx(uint16_t uart_no, const uint8_t *frame, uint16_t frame_len)
+/* 转发入口：把原始报文复制到静态暂存区，尾部追加1字节方向和1字节串口号，再整帧交给蓝牙发送。
+ * 发送成败只影响本次转发，不返回给调用者，串口原有业务流程不受影响。 */
+static void ble_link_forward(uint16_t uart_no, uint8_t direction, const uint8_t *frame, uint16_t frame_len)
 {
-    RT_UNUSED(uart_no); /* 直接转发原始报文，不带串口号，参数保留以便后续需要时扩展。 */
-
     if((g_ble_monitor_state != BLE_MONITOR_ON) || (frame == RT_NULL) || (frame_len == 0U))
     {
         return;
     }
 
-    (void)hj02c_send(frame, frame_len); /* 只转发，发送成败不影响串口原有业务流程。 */
+    /* 串口号超出启用范围或整帧超出暂存区容量时不转发，避免越界写静态缓冲。 */
+    if((uart_no >= UART_NO_MAXS) || ((frame_len + BLE_LINK_HDR_LEN) > BLE_LINK_FRAME_MAX))
+    {
+        rt_kprintf("ble forward dropped, uart=%d len=%d\n", uart_no, frame_len);
+        return;
+    }
+
+    rt_memcpy(g_ble_frame_buf, frame, frame_len);
+    g_ble_frame_buf[frame_len] = direction;              /* 尾部第1字节：01接收，02发送。 */
+    g_ble_frame_buf[frame_len + 1U] = (uint8_t)uart_no;  /* 尾部第2字节：串口数组下标，0～6。 */
+
+    (void)hj02c_send(g_ble_frame_buf, (rt_size_t)(frame_len + BLE_LINK_HDR_LEN));
 }
 
-/* 串口发包钩子：监听中把原始报文直接交给蓝牙模块发送。 */
+/* 串口收帧钩子：监听中把原始报文追加方向01和串口号后发给蓝牙。 */
+void ble_link_capture_rx(uint16_t uart_no, const uint8_t *frame, uint16_t frame_len)
+{
+    ble_link_forward(uart_no, BLE_LINK_DIR_RX, frame, frame_len);
+}
+
+/* 串口发包钩子：监听中把原始报文追加方向02和串口号后发给蓝牙。 */
 void ble_link_capture_tx(uint16_t uart_no, const uint8_t *frame, uint16_t frame_len)
 {
-    RT_UNUSED(uart_no);
-
-    if((g_ble_monitor_state != BLE_MONITOR_ON) || (frame == RT_NULL) || (frame_len == 0U))
-    {
-        return;
-    }
-
-    (void)hj02c_send(frame, frame_len);
+    ble_link_forward(uart_no, BLE_LINK_DIR_TX, frame, frame_len);
 }
 
 /* 监听计时线程：只在监听中进行秒级推进，不参与任何报文收发。 */
