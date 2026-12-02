@@ -4,6 +4,7 @@
 #include <math.h>
 #include <rtthread.h>
 
+#include "ble_link.h"
 #include "inv_data.h"
 #include "inverter_protocol_library.h"
 #include "ctu_cfg.h"
@@ -34,6 +35,8 @@
 #define DLT645_POLL_INTERVAL_LEN             2U /* 0或5～3600秒需要两字节低字节在前BCD才能完整表示。 */
 #define DLT645_POLL_INTERVAL_MIN             5U /* 全局周期抄读间隔最小允许5秒。 */
 #define DLT645_POLL_INTERVAL_MAX          3600U /* 全局周期抄读间隔最大允许3600秒。 */
+#define DLT645_BLE_MONITOR_LEN               1U /* 蓝牙监听状态只占1字节，读回复和写请求长度相同。 */
+#define DLT645_BLE_MONITOR_STATE_LEN         1U /* 监听状态只占1字节，取值00或01。 */
 #define DLT645_FIRMWARE_VERSION_LEN         32U /* 04800001厂家软件版本号固定占32字节ASCII。 */
 #define DLT645_REALTIME_READ_TIMEOUT_MS   55000U /* 为主站60秒超时保留5秒组帧和发送余量。 */
 #define DLT645_CONTROL_WAIT_TICKS          4000  /* 单台控制最多等待4秒（前置使能+实际控制两帧），FF逐台执行仍可控制在60秒内。 */
@@ -1021,6 +1024,51 @@ rt_err_t dlt645_write_poll_interval(const Dlt645PointTypeDef *point, uint32_t id
 
     ctu_cfg.poll_interval_seconds = (uint16_t)interval_seconds; /* 校验成功后更新全局轮询配置，调度器下一次判断即可使用。 */
     ctu_cfg_save(); /* 周期抄读间隔写成功后立即保存。 */
+    *response_len = 0U; /* 成功时由顶层发送不带额外数据的标准写应答。 */
+    return RT_EOK;
+}
+
+/* 读取04000E00蓝牙监听状态，固定返回1字节状态，不保存到Flash。 */
+rt_err_t dlt645_read_ble_monitor(const Dlt645PointTypeDef *point, uint32_t id,
+                                 uint8_t *data, uint16_t capacity, uint16_t *data_len)
+{
+    RT_UNUSED(id); /* 04000E00为固定数据标识，不使用DI0选择端口。 */
+    if((point == RT_NULL) || (data == RT_NULL) || (data_len == RT_NULL) ||
+       (point->data_len != DLT645_BLE_MONITOR_LEN) || (capacity < point->data_len)) /* 读取固定需要1字节输出空间。 */
+    {
+        return -RT_EINVAL;
+    }
+
+    data[0] = (uint8_t)ble_link_monitor_get(); /* 监听状态：00关闭、01监听中。 */
+    *data_len = point->data_len; /* 固定返回1字节。 */
+    return RT_EOK;
+}
+
+/* 写入04000E00蓝牙监听状态：01开启监听并重新计时，00立即关闭监听。 */
+rt_err_t dlt645_write_ble_monitor(const Dlt645PointTypeDef *point, uint32_t id,
+                                  const uint8_t *data, uint16_t data_len,
+                                  uint8_t *response, uint16_t response_capacity,
+                                  uint16_t *response_len)
+{
+    uint8_t state; /* 从1字节开关解出的监听状态，仅接受00和01。 */
+
+    RT_UNUSED(id); /* 04000E00为固定数据标识。 */
+    RT_UNUSED(response); /* 标准写成功应答不携带额外业务数据。 */
+    RT_UNUSED(response_capacity);
+    if((point == RT_NULL) || (data == RT_NULL) || (response_len == RT_NULL) ||
+       (point->data_len != DLT645_BLE_MONITOR_LEN) || (data_len != DLT645_BLE_MONITOR_STATE_LEN)) /* 写请求只携带1字节开关。 */
+    {
+        return -RT_EINVAL;
+    }
+
+    state = data[0];
+    if((state != (uint8_t)BLE_MONITOR_OFF) && (state != (uint8_t)BLE_MONITOR_ON)) /* 全FF或其它取值一律按写值错误处理。 */
+    {
+        return -RT_EINVAL;
+    }
+
+    /* 开启时重新计满一分钟，关闭时立即停止计时；监听状态属于运行态，不写Flash。 */
+    ble_link_monitor_set((Ble_Monitor_State_t)state);
     *response_len = 0U; /* 成功时由顶层发送不带额外数据的标准写应答。 */
     return RT_EOK;
 }

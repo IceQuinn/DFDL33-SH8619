@@ -22,15 +22,53 @@ static void *memmem(const void *haystack, size_t hlen,
     return RT_NULL;
 }
 
+/* 蓝牙SPI互斥：hj02c_send会被645线程、升级线程和监听上报线程并发调用，
+ * hj02c_spi_recv由蓝牙接收线程调用，两者共用SPI4和软件CS，必须同一把锁串行化。 */
+static rt_mutex_t hj02c_spi_lock = RT_NULL;
+
+
+/* 获取蓝牙SPI互斥：接收和发送共用SPI4与软件CS，任何一次SPI操作前都必须先拿到它。
+ * 互斥尚未创建时返回错误，调用方据此跳过本次SPI操作，避免CS被两边同时拉低。 */
+void hj02c_spi_lock_take(void)
+{
+    rt_mutex_take(hj02c_spi_lock, RT_WAITING_FOREVER);
+}
+
+/* 释放蓝牙SPI互斥，必须与hj02c_spi_lock_take成对调用。 */
+void hj02c_spi_lock_release(void)
+{
+    rt_mutex_release(hj02c_spi_lock);
+}
+
 rt_err_t hj02c_send(const void *buf, rt_size_t len)
 {
+    rt_err_t result;
+
+    /* 模块单次最多搬运1024字节，超长数据必须由调用者自行拆分。 */
+    if((buf == RT_NULL) || (len == 0U) || (len > 1024U))
+    {
+        return -RT_EINVAL;
+    }
+
+    /* SPI是独占资源，645应答、升级应答和监听上报都会用到，必须先拿到互斥再发。 */
+    hj02c_spi_lock_take();
+
     if(-1 == hj02c_spi_send(&g_hj02c_dev, buf, len))
     {
         rt_kprintf("hj02c send failed\n");
-        return -RT_ERROR;
+        result = -RT_ERROR;
     }
-    return RT_EOK;
+    else
+    {
+        result = RT_EOK;
+    }
+
+    hj02c_spi_lock_release();
+
+    return result;
 }
+
+
 
 rt_size_t hj02c_spi_send_Test(struct rt_spi_device *device, const void *buf, rt_size_t len)
 {
@@ -305,6 +343,8 @@ rt_err_t hj02c_basic_init(void)
     }
     rt_thread_mdelay(500);
 
+    hj02c_spi_lock = rt_mutex_create("hj02ctx", RT_IPC_FLAG_FIFO);
+
 //    HJ02C_IRQ_irq_enable();
     rt_kprintf("BLE is ready!\n");
     return RT_EOK;
@@ -320,7 +360,11 @@ void hj02c_rx_thread_entry(void *parameter)
     {
         if (rt_sem_take(irq_sem, RT_WAITING_FOREVER) == RT_EOK)
         {
+            /* 接收与发送共用SPI4和软件CS，先取互斥再拉低CS，避免发送中途被打断。 */
+            hj02c_spi_lock_take();
+
             len = hj02c_spi_recv(&g_hj02c_dev, rx_buf);
+            hj02c_spi_lock_release();
 
             LED_Ctrl(LED_WH_RX, LED_FAST, 1000);
             dlt645_rx_callback(rx_buf, len, HJ02C);

@@ -427,6 +427,11 @@
         {"name": "action_value", "description": "执行值（仅允许1）", "type": "bcd", "length": 1, "byte_order": "little", "decimals": 0, "minimum": 1, "maximum": 1, "default": "1"}
       ]
     },
+    "ble_monitor_switch": {
+      "fields": [
+        {"name": "monitor_state", "description": "蓝牙监听状态（1开启监听，装置开始向蓝牙转发各路串口收发报文并在60秒后自动关闭；0关闭监听，停止转发）", "type": "bcd", "length": 1, "byte_order": "little", "decimals": 0, "minimum": 0, "maximum": 1, "default": "1"}
+      ]
+    },
     "voltage_over_limit_setting": {
       "fields": [
         {"name": "over_limit_setting", "description": "越限条件发生限值", "type": "bcd", "length": 2, "byte_order": "little", "decimals": 1, "minimum": 0.1, "maximum": 999.9, "default": "231.0", "unit": "V"},
@@ -1190,6 +1195,11 @@
       "description": "有效协议库总数",
       "access": "read",
       "read_schema": "protocol_library_count"
+    },
+    {
+      "di": "04000E00", "category": "other", "group_id": "device_maintenance", "group_description": "通信与设备维护", "description": "蓝牙监听开关（读状态，写1开启，写0关闭）", "access": "read_write",
+      "read_schema": "ble_monitor_switch",
+      "write_schema": "ble_monitor_switch"
     }
   ],
   "data_identifier_groups": [

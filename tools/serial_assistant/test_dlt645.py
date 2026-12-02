@@ -250,6 +250,34 @@ class DLT645Tests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.registry.encode(data_identifier, {"action_value": "0"})
 
+    def test_ble_monitor_switch_round_trip(self):
+        """04000E00蓝牙监听开关：读写均为1字节，1开启监听并在60秒后自动关闭，0关闭监听。"""
+        definition = self.registry.get("04000E00")
+        self.assertEqual(definition.category, "other")
+        self.assertEqual(definition.group_id, "device_maintenance")
+        self.assertEqual(definition.description, "蓝牙监听开关（读状态，写1开启，写0关闭）")
+        self.assertEqual(definition.access, "read_write")
+        field = definition.write_request["fields"][0]
+        self.assertEqual(field["name"], "monitor_state")
+        self.assertEqual(field["type"], "bcd")
+        self.assertEqual(field["length"], 1)
+        self.assertEqual(field["default"], "1")
+
+        self.assertEqual(self.registry.encode("04000E00", {"monitor_state": "1"}), bytes.fromhex("01"))
+        self.assertEqual(self.registry.encode("04000E00", {"monitor_state": "0"}), bytes.fromhex("00"))
+        self.assertEqual(self.registry.decode("04000E00", b"\x01"), [(field["description"], "1", "")])
+        self.assertEqual(self.registry.decode("04000E00", b"\x00"), [(field["description"], "0", "")])
+        for invalid_value in ("2", "9"):
+            with self.subTest(value=invalid_value):
+                with self.assertRaisesRegex(ValueError, "不能大于1"):
+                    self.registry.encode("04000E00", {"monitor_state": invalid_value})
+
+        payload = self.registry.encode("04000E00", {"monitor_state": "1"})  # 固件要求业务数据恰好一字节01。
+        frame = build_write_data("000102030405", "04000E00", payload, preamble=4)
+        result = parse_frame(frame, self.registry)
+        self.assertTrue(result.valid)
+        self.assertEqual(result.data_identifier, "04000E00")
+
     def test_voltage_over_limit_setting_round_trip(self):
         """04E63002电压越限事件触发限值：越限值NNN.N两字节定点0.1V，判定持续时间NNNNNN三字节秒。"""
         definition = self.registry.get("04E63002")

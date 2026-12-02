@@ -12,6 +12,7 @@
 #include <drv_common.h>
 #include <rtdevice.h>
 
+#include "ble_link.h"
 #include "ctu_cfg.h"
 #include "cycle_loop.h"
 #include "inv_data.h"
@@ -144,6 +145,9 @@ static void uart_dispatch_frame(uint16_t uart_no)
         return;
     }
 
+    /* 蓝牙监听钩子必须在任何业务分发之前执行：分发逻辑会就地改写frame_buf，先发出去才能保证蓝牙收到原始帧。 */
+    ble_link_capture_rx(uart_no, rx->frame_buf, (uint16_t)rx->frame_len);
+
     if((UART3_NO == uart_no) || (UART8_NO == uart_no)){ // 北向串口
         extern void dlt645_rx_callback(void *ptr, uint16_t len, uint16_t buf_source);
         dlt645_rx_callback(rx->frame_buf, rx->frame_len, uart_no);
@@ -170,7 +174,6 @@ static void uart_dispatch_frame(uint16_t uart_no)
     }
 
 
-
     rx->frame_len = 0U;                 /* 本帧提交后释放frame_buf供下一帧使用。 */
     rx->frame_overflow = RT_FALSE;
 }
@@ -178,6 +181,8 @@ static void uart_dispatch_frame(uint16_t uart_no)
 /* 向指定逻辑串口写入数据，返回驱动实际写入的字节数。 */
 rt_size_t uart_mgmt_write(uint16_t uart_no, const void *buffer, rt_size_t size)
 {
+    rt_size_t sent;
+
     /* 串口号越界、数据指针为空或长度为0时不调用设备驱动。 */
     if((uart_no >= countof(uart_dev)) || (buffer == RT_NULL) || (size == 0U)) {
         return 0U;
@@ -199,7 +204,14 @@ rt_size_t uart_mgmt_write(uint16_t uart_no, const void *buffer, rt_size_t size)
     }
 
 
-    return rt_device_write(uart_dev[uart_no], 0, buffer, size);
+    sent = rt_device_write(uart_dev[uart_no], 0, buffer, size);
+
+    /* 蓝牙监听钩子只旁路复制实际发出的字节，不影响返回值和原有调用者逻辑。 */
+    if(sent > 0U) {
+        ble_link_capture_tx(uart_no, buffer, (uint16_t)sent);
+    }
+
+    return sent;
 }
 
 /* 预留串口业务回调注册接口，当前轮询模块直接通过cycle_loop_rx_frame接收帧。 */

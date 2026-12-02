@@ -73,6 +73,7 @@ static const Dlt645PointTypeDef g_dlt645_points[] =
     {0x04000C00U, 0xFFFFFFFFU, DLT645_ACCESS_WRITE, DLT645_CODEC_BCD, DLT645_SELECTOR_NONE, 1U, 1, 1, 1, RT_NULL, dlt645_write_device_action, "restore factory defaults"}, /* 写1恢复并保存默认配置，不自动重启。 */
     {0x04000D00U, 0xFFFFFFFFU, DLT645_ACCESS_READ | DLT645_ACCESS_WRITE, DLT645_CODEC_CUSTOM, DLT645_SELECTOR_NONE, 1U, 1, 1, 1, dlt645_read_voltage_calibration, dlt645_write_device_action, "voltage calibration"}, /* 读回调回复4字节浮点系数；长度1保留写一字节01触发异步校准，不直接写系数。 */
     {0x04800001U, 0xFFFFFFFFU, DLT645_ACCESS_READ, DLT645_CODEC_ASCII, DLT645_SELECTOR_NONE, 32U, 1, 0, 0, dlt645_read_firmware_version, RT_NULL, "manufacturer software version"}, /* 厂家软件版本号使用app_firmware_ver_ascll并固定返回32字节零填充ASCII。 */
+    {0x04000E00U, 0xFFFFFFFFU, DLT645_ACCESS_READ | DLT645_ACCESS_WRITE, DLT645_CODEC_BLE_MONITOR, DLT645_SELECTOR_NONE, 1U, 1, 0, 0, dlt645_read_ble_monitor, dlt645_write_ble_monitor, "ble monitor switch"}, /* 读写均为1字节监听状态：01开启监听并重新计时，00关闭监听；其它取值按写值错误处理。 */
     // 标准645变量类实时数据按单项、对应数据块的业务顺序排列。
     {0x02010100U, 0xFFFFFFFFU, DLT645_ACCESS_READ, DLT645_CODEC_BCD, DLT645_SELECTOR_NONE, 2U, 10, 0, 0, dlt645_read_converter_phase_a_voltage, RT_NULL, "converter phase A voltage"}, /* 格式XXX.X V，内存值单位为0.1V。 */
     {0x0201FF00U, 0xFFFFFFFFU, DLT645_ACCESS_READ, DLT645_CODEC_CUSTOM, DLT645_SELECTOR_NONE, 6U, 10, 0, 0, dlt645_read_converter_voltage_block, RT_NULL, "converter three phase voltage"}, /* A相为本机电压，B、C相各回复两字节FF。 */

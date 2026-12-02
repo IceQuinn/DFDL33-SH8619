@@ -27,6 +27,7 @@
 #include "dlt645_deal.h"
 #include "HJ02C.h"
 #include "upgrade.h"
+#include "ble_link.h"
 
 
 /* 应用线程创建参数表。 */
@@ -110,6 +111,10 @@ int main(void)
     uart_init();                /* 初始化串口后才能启动通信线程。 */
 
     hj02c_basic_init();         /* 蓝牙模块初始化 */
+
+    /* 蓝牙监听功能默认关闭：上电后不向蓝牙转发任何串口报文，由645数据标识04000E00开启。
+     * 必须在串口线程启动之前完成，保证第一帧串口报文就能按监听状态决定是否转发。 */
+    ble_link_init();
 
     user_thread_init();           /* 基础资源就绪后创建应用线程。 */
     return RT_EOK;
