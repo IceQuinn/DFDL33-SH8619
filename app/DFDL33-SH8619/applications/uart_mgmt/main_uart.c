@@ -146,7 +146,9 @@ static void uart_dispatch_frame(uint16_t uart_no)
     }
 
     /* 蓝牙监听钩子必须在任何业务分发之前执行：分发逻辑会就地改写frame_buf，先发出去才能保证蓝牙收到原始帧。 */
-    ble_link_capture_rx(uart_no, rx->frame_buf, (uint16_t)rx->frame_len);
+    if(Inv_Ble_Trans_Active(uart_no) != RT_TRUE) {
+        ble_link_capture_rx(uart_no, rx->frame_buf, (uint16_t)rx->frame_len);
+    }
 
     if((UART3_NO == uart_no) || (UART8_NO == uart_no)){ // 北向串口
         extern void dlt645_rx_callback(void *ptr, uint16_t len, uint16_t buf_source);
@@ -207,7 +209,7 @@ rt_size_t uart_mgmt_write(uint16_t uart_no, const void *buffer, rt_size_t size)
     sent = rt_device_write(uart_dev[uart_no], 0, buffer, size);
 
     /* 蓝牙监听钩子只旁路复制实际发出的字节，不影响返回值和原有调用者逻辑。 */
-    if(sent > 0U) {
+    if((sent > 0U) && (Inv_Ble_Trans_Active(uart_no) != RT_TRUE)) {
         ble_link_capture_tx(uart_no, buffer, (uint16_t)sent);
     }
 

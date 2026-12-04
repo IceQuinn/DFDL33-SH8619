@@ -164,9 +164,7 @@ void Send_PowerEvent_Data(EventTime start_time, EventTime end_time, uint8_t  ctr
 void Send_PowerTimeControlEvent_Data(EventTime start_time, EventTime end_time,
                           uint8_t ctrl_type, uint8_t *ctrl_result, int32_t *ctrl_value);
 
-void Send_VoltOverLimitEvent_Data(EventTime start_time, EventTime end_time,
-                                  uint16_t over_vol_a, uint16_t over_vol_b, uint16_t over_vol_c,
-                                  uint16_t recover_vol_a, uint16_t recover_vol_b, uint16_t recover_vol_c);
+void Send_VoltOverLimitEvent_Data(VoltageOverLimit_t *volt_event);
 
 void Send_CommErrEvent_Data(EventTime start_time, EventTime end_time, uint8_t inv_id);
 

@@ -845,22 +845,9 @@ void Send_PowerTimeControlEvent_Data(EventTime start_time, EventTime end_time,
 
 
 /* 电压越限事件发送 */
-void Send_VoltOverLimitEvent_Data(EventTime start_time, EventTime end_time,
-                                  uint16_t over_vol_a, uint16_t over_vol_b, uint16_t over_vol_c,
-                                  uint16_t recover_vol_a, uint16_t recover_vol_b, uint16_t recover_vol_c)
+void Send_VoltOverLimitEvent_Data(VoltageOverLimit_t *volt_event)
 {
-    VoltageOverLimit_t volt_event;
     uint8_t *p;
-
-    rt_memset(&volt_event, 0, sizeof(VoltageOverLimit_t));
-    volt_event.start_time = start_time;
-    volt_event.end_time   = end_time;
-    volt_event.over_limit_vol_a = over_vol_a;
-    volt_event.over_limit_vol_b = over_vol_b;
-    volt_event.over_limit_vol_c = over_vol_c;
-    volt_event.recover_vol_a    = recover_vol_a;
-    volt_event.recover_vol_b    = recover_vol_b;
-    volt_event.recover_vol_c    = recover_vol_c;
 
     /* 总次数计数 */
     p = &Event_Management[ETP_VOLT_OVER_LIMIT].buf[
@@ -870,7 +857,7 @@ void Send_VoltOverLimitEvent_Data(EventTime start_time, EventTime end_time,
         (*p)++;
     }
 
-    Send_Event_Data_To_Cache_By_Type(ETP_VOLT_OVER_LIMIT, &volt_event);
+    Send_Event_Data_To_Cache_By_Type(ETP_VOLT_OVER_LIMIT, volt_event);
 }
 
 /* 通信异常事件数据发送 */

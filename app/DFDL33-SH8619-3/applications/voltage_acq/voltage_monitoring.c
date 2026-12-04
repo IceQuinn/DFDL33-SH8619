@@ -154,8 +154,8 @@ int over_voltage_check(over_voltage *p_over_voltage)
 
             Get_EventTime(&VoltageOverData.start_time);
             VoltageOverData.over_limit_vol_a = u_a;
-            VoltageOverData.over_limit_vol_b = 0;
-            VoltageOverData.over_limit_vol_c = 0;
+            VoltageOverData.over_limit_vol_b = 0xffff;
+            VoltageOverData.over_limit_vol_c = 0xffff;
         }
         /* 上一状态：触发中 */
     }
@@ -164,11 +164,11 @@ int over_voltage_check(over_voltage *p_over_voltage)
         if(0 != *p_over_voltage->fault_status)
         {   /* 上一状态：触发中 */
             *p_over_voltage->fault_status = 0;
-            Get_EventTime(&VoltageOverData.start_time);
+            Get_EventTime(&VoltageOverData.end_time);
             VoltageOverData.recover_vol_a = u_a;
-            VoltageOverData.recover_vol_b = 0;
-            VoltageOverData.recover_vol_c = 0;
-            Send_Event_Data_To_Cache_By_Type(event, &VoltageOverData);
+            VoltageOverData.recover_vol_b = 0xffff;
+            VoltageOverData.recover_vol_c = 0xffff;
+            Send_VoltOverLimitEvent_Data(&VoltageOverData);
         }
     }
     return RT_EOK;

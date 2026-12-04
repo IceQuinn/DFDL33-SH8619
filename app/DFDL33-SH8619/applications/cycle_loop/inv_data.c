@@ -24,6 +24,8 @@
 #define INV_DATA_PERIODIC_POINT_COUNT     18U
 #define INV_DATA_POINT_COUNT              29U
 #define INV_DATA_RESPONSE_TIMEOUT_TICKS  1000U
+#define INV_BLE_QUEUE_TICKS (RT_TICK_PER_SECOND)
+#define INV_BLE_REPLY_TICKS (RT_TICK_PER_SECOND)
 #define INV_DATA_POLL_TICKS               10U
 #define INV_DATA_TIME_CHECK_TICKS        1000U
 #define INV_RUN_POWER_MAX_AGE_TICKS      120000U
@@ -46,7 +48,8 @@ typedef enum Inv_Data_Port_State {
     INV_DATA_PORT_WAIT_CONTROL_PREREG,    /* 当前端口正在等待控制前置使能写响应。 */
     INV_DATA_PORT_WAIT_CONTROL_DELAY,     /* 前置写成功后等待固定延时，再下发实际控制写。 */
     INV_DATA_PORT_WAIT_CONTROL_WRITE,     /* 当前端口正在等待实时控制写响应。 */
-    INV_DATA_PORT_WAIT_FORWARD_RESPONSE   /* 第一路已发送第二路报文，正在等待逆变器原始回复。 */
+    INV_DATA_PORT_WAIT_FORWARD_RESPONSE,
+    INV_DATA_PORT_WAIT_BLE_RESPONSE
 } Inv_Data_Port_State_t;
 
 /* 第二路接收到的一帧原始报文，入队时复制内容，不能引用串口接收复用缓冲区。 */
@@ -173,6 +176,22 @@ Inv_Data_t g_inv_data[INVERTER_ARCHIVE_MAX_COUNT]; /* 12个档案槽位对应的
 /* 三个有线端口分别维护一套完全独立的周期抄读状态。 */
 static Inv_Data_Port_Context_t g_inv_data_ports[INV_DATA_PORT_COUNT];
 
+/* Only the 645 worker submits exchanges. The cycle thread owns the physical bus. */
+typedef enum {
+    INV_BLE_IDLE, INV_BLE_QUEUED, INV_BLE_ACTIVE, INV_BLE_DONE, INV_BLE_ABANDONED
+} Inv_Ble_Phase_t;
+
+static struct {
+    volatile Inv_Ble_Phase_t phase;
+    uint16_t uart_no;
+    uint16_t len;
+    rt_tick_t queued_tick;
+    Inv_Data_Port_State_t resume_state;
+    rt_err_t result;
+    uint8_t frame[MODBUS_RTU_ADU_MAX]; /* Reused for the reply after address/function matching. */
+    struct rt_semaphore completion;
+} g_inv_ble;
+
 /* 控制结果使用独立环形队列，后续645模块可以通过查询接口异步取走。 */
 static Inv_Control_Result_Info_t g_inv_control_results[INV_CONTROL_RESULT_QUEUE_SIZE]; /* 保存待上层读取的异步控制结果。 */
 static uint8_t g_inv_control_result_read_index;  /* 下一项待取控制结果下标。 */
@@ -210,7 +229,8 @@ static rt_bool_t inv_data_state_waiting_response(Inv_Data_Port_State_t state)
        (state == INV_DATA_PORT_WAIT_CONTROL_PREREG) ||
        (state == INV_DATA_PORT_WAIT_CONTROL_WRITE) ||
        (state == INV_DATA_PORT_WAIT_ON_DEMAND_READ) ||
-       (state == INV_DATA_PORT_WAIT_FORWARD_RESPONSE)) {
+       (state == INV_DATA_PORT_WAIT_FORWARD_RESPONSE) ||
+       (state == INV_DATA_PORT_WAIT_BLE_RESPONSE)) {
         return RT_TRUE;
     }
 
@@ -2203,9 +2223,76 @@ static void inv_control_handle_prereg_timeout(Inv_Data_Port_Context_t *context)
     inv_control_finish(context);
 }
 
-/* 每次调度只推进一个端口状态机的一步，三个端口之间不会互相等待。 */
+static void inv_ble_finish(Inv_Data_Port_Context_t *context, rt_err_t result,
+                           const uint8_t *response, uint16_t response_len)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    context->state = g_inv_ble.resume_state;
+    context->rx_ready = RT_FALSE;
+    if(g_inv_ble.phase == INV_BLE_ABANDONED) {
+        g_inv_ble.phase = INV_BLE_IDLE;
+        rt_hw_interrupt_enable(level);
+        return;
+    }
+    if(result == RT_EOK) {
+        rt_memcpy(g_inv_ble.frame, response, response_len);
+    }
+    g_inv_ble.len = response_len;
+    g_inv_ble.result = result;
+    g_inv_ble.phase = INV_BLE_DONE;
+    rt_sem_release(&g_inv_ble.completion);
+    rt_hw_interrupt_enable(level);
+}
+
+static void inv_ble_try_send(Inv_Data_Port_Context_t *context)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+    if((g_inv_ble.phase != INV_BLE_QUEUED) || (g_inv_ble.uart_no != inv_data_uart_no(context)) ||
+       ((rt_tick_t)(rt_tick_get() - g_inv_ble.queued_tick) >= INV_BLE_QUEUE_TICKS)) {
+        rt_hw_interrupt_enable(level);
+        return;
+    }
+    g_inv_ble.phase = INV_BLE_ACTIVE;
+    g_inv_ble.resume_state = context->state;
+    context->rx_ready = RT_FALSE;
+    context->state = INV_DATA_PORT_WAIT_BLE_RESPONSE;
+    rt_hw_interrupt_enable(level);
+
+    if(uart_mgmt_write(g_inv_ble.uart_no, g_inv_ble.frame, g_inv_ble.len) != g_inv_ble.len) {
+        inv_ble_finish(context, -RT_EIO, RT_NULL, 0U);
+        return;
+    }
+    context->request_tick = rt_tick_get();
+}
+
+static void inv_ble_wait_response(Inv_Data_Port_Context_t *context)
+{
+    uint8_t frame[INV_DATA_RX_FRAME_SIZE];
+    uint16_t len;
+
+    if((rt_tick_t)(rt_tick_get() - context->request_tick) >= INV_BLE_REPLY_TICKS) {
+        inv_ble_finish(context, -RT_ETIMEOUT, RT_NULL, 0U);
+        return;
+    }
+    if(context->rx_ready != RT_TRUE) {
+        return;
+    }
+    len = inv_data_take_rx_frame(context, frame);
+    if((len >= 5U) && (frame[0] == g_inv_ble.frame[0]) &&
+       ((frame[1] == g_inv_ble.frame[1]) ||
+        (frame[1] == (uint8_t)(g_inv_ble.frame[1] | 0x80U))) &&
+       (modbus_m_crc16(frame, len - 2U) == (frame[len - 2U] | ((uint16_t)frame[len - 1U] << 8U)))) {
+        inv_ble_finish(context, RT_EOK, frame, len);
+    }
+}
+
+/* Run one step of the existing port scheduler. */
 static void inv_data_process_port(Inv_Data_Port_Context_t *context, rt_tick_t now)
 {
+    if(context->state == INV_DATA_PORT_WAIT_BLE_RESPONSE) {
+        inv_ble_wait_response(context);
+        return;
+    }
     /* 等待响应时必须先结束当前线上事务，排队的实时控制不能破坏读写应答对应关系。 */
     if(inv_data_state_waiting_response(context->state) == RT_TRUE) {
         /* 收到完整响应时直接按等待状态解析，状态本身已经包含事务类型。 */
@@ -2303,19 +2390,12 @@ static void inv_data_process_port(Inv_Data_Port_Context_t *context, rt_tick_t no
     }
 
 
-    /* 配置0表示关闭变量类周期抄读，端口仍可执行实时读写和透传。 */
-    if(ctu_cfg.poll_interval_seconds == 0U) {
-        return;
-    }
-
-    /* 尚无到期档案时保持空闲，各档案计时独立，期间允许第二路透传。 */
-    if(context->state == INV_DATA_PORT_DEVICE_IDLE) {
-        return;
-    }
-
-    /* READY状态查找并发送当前端口的下一项寄存器请求。 */
-    if(context->state == INV_DATA_PORT_READY) {
+    /* Diagnostic traffic uses only opportunities left by the existing scheduler. */
+    if((ctu_cfg.poll_interval_seconds != 0U) && (context->state == INV_DATA_PORT_READY)) {
         inv_data_send_next_request(context);
+    }
+    if((context->state == INV_DATA_PORT_READY) || (context->state == INV_DATA_PORT_DEVICE_IDLE)) {
+        inv_ble_try_send(context);
     }
 }
 
@@ -2372,6 +2452,9 @@ void Inv_Data_Init(void)
             return;
         }
         g_inv_data_ports[port_index].demand_sem_initialized = RT_TRUE;
+    }
+    if(rt_sem_init(&g_inv_ble.completion, "ble_rtu", 0U, RT_IPC_FLAG_FIFO) != RT_EOK) {
+        return;
     }
     g_inv_data_initialized = RT_TRUE;
 }
@@ -2833,4 +2916,73 @@ Inv_Data_t *Inv_Data_Get(uint8_t archive_index)
     }
 
     return &g_inv_data[archive_index];
+}
+
+rt_bool_t Inv_Ble_Trans_Active(uint16_t uart_no)
+{
+    return (((g_inv_ble.phase == INV_BLE_ACTIVE) || (g_inv_ble.phase == INV_BLE_ABANDONED)) &&
+            (g_inv_ble.uart_no == uart_no)) ? RT_TRUE : RT_FALSE;
+}
+
+rt_err_t Inv_Ble_Trans_Exchange(uint16_t uart_no, const uint8_t *frame, uint16_t frame_len,
+                                uint8_t *response, uint16_t capacity, uint16_t *response_len)
+{
+    uint8_t index;
+    rt_base_t level;
+    rt_err_t result;
+
+    for(index = 0U; index < INV_DATA_PORT_COUNT; ++index) {
+        if(g_inv_data_port_configs[index].uart_no == uart_no) {
+            break;
+        }
+    }
+    if(index == INV_DATA_PORT_COUNT) {
+        return -RT_EEMPTY;
+    }
+    if((frame == RT_NULL) || (response == RT_NULL) || (response_len == RT_NULL) ||
+       (frame_len < 4U) || (frame_len > MODBUS_RTU_ADU_MAX) ||
+       (modbus_m_crc16(frame, frame_len - 2U) != (frame[frame_len - 2U] |
+                                             ((uint16_t)frame[frame_len - 1U] << 8U)))) {
+        return -RT_EINVAL;
+    }
+    *response_len = 0U;
+    level = rt_hw_interrupt_disable();
+    if((g_inv_data_initialized != RT_TRUE) || (g_inv_data_ports[index].poll_enabled != RT_TRUE) ||
+       (g_inv_ble.phase != INV_BLE_IDLE)) {
+        rt_hw_interrupt_enable(level);
+        return -RT_EBUSY;
+    }
+    g_inv_ble.uart_no = uart_no;
+    g_inv_ble.len = frame_len;
+    rt_memcpy(g_inv_ble.frame, frame, frame_len);
+    g_inv_ble.queued_tick = rt_tick_get();
+    g_inv_ble.phase = INV_BLE_QUEUED;
+    rt_hw_interrupt_enable(level);
+
+    /* Allow the queue window plus a full reply window and scheduler tick margin. */
+    result = rt_sem_take(&g_inv_ble.completion, INV_BLE_QUEUE_TICKS + INV_BLE_REPLY_TICKS +
+                         rt_tick_from_millisecond(50U));
+    level = rt_hw_interrupt_disable();
+    if(g_inv_ble.phase == INV_BLE_DONE) {
+        if(result != RT_EOK) {
+            /* Completion raced the timer: discard its undelivered semaphore token. */
+            (void)rt_sem_trytake(&g_inv_ble.completion);
+        }
+        result = g_inv_ble.result;
+        if(result == RT_EOK) {
+            if(g_inv_ble.len <= capacity) {
+                rt_memcpy(response, g_inv_ble.frame, g_inv_ble.len);
+                *response_len = g_inv_ble.len;
+            } else {
+                result = -RT_EINVAL;
+            }
+        }
+        g_inv_ble.phase = INV_BLE_IDLE;
+    } else {
+        /* Queued requests cannot be sent after failure. An already sent request must drain. */
+        g_inv_ble.phase = (g_inv_ble.phase == INV_BLE_ACTIVE) ? INV_BLE_ABANDONED : INV_BLE_IDLE;
+        result = -RT_ETIMEOUT;
+    }
+    rt_hw_interrupt_enable(level);
+    return result;
 }

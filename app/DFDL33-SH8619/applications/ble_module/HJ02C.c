@@ -1,4 +1,5 @@
 #include "HJ02C.h"
+#include "dlt645_deal.h"
 #include "drv_hj02c.h"
 #include <string.h>
 #include <stdio.h>
@@ -353,7 +354,7 @@ rt_err_t hj02c_basic_init(void)
 extern rt_sem_t irq_sem;
 void hj02c_rx_thread_entry(void *parameter)
 {
-    uint16_t len;
+    rt_size_t len;
     uint8_t rx_buf[512];
 
     while (1)
@@ -363,12 +364,13 @@ void hj02c_rx_thread_entry(void *parameter)
             /* 接收与发送共用SPI4和软件CS，先取互斥再拉低CS，避免发送中途被打断。 */
             hj02c_spi_lock_take();
 
-            len = hj02c_spi_recv(&g_hj02c_dev, rx_buf);
+            len = hj02c_spi_recv(&g_hj02c_dev, rx_buf, sizeof(rx_buf));
             hj02c_spi_lock_release();
 
-            LED_Ctrl(LED_WH_RX, LED_FAST, 1000);
-            dlt645_rx_callback(rx_buf, len, HJ02C);
-            rt_kprintf("[%08d]recv len = %d\r\n", rt_tick_get(), len);
+            if((len > 0U) && (len <= sizeof(rx_buf))) {
+                LED_Ctrl(LED_WH_RX, LED_FAST, 1000);
+                dlt645_rx_callback(rx_buf, (uint16_t)len, HJ02C);
+            }
         }
     }
 }

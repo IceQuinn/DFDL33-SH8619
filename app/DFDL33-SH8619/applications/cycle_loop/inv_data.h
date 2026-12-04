@@ -187,6 +187,12 @@ void Inv_Data_Poll_Loop(void);
 /* 串口管理层调用本接口提交周期抄读阶段收到的一帧完整响应。 */
 rt_err_t Inv_Data_Rx_Frame(uint16_t uart_no, const uint8_t *frame, uint16_t frame_len);
 
+/* Called by the 645 worker; queues one request and returns the matched RTU reply. */
+rt_err_t Inv_Ble_Trans_Exchange(uint16_t uart_no, const uint8_t *frame, uint16_t frame_len,
+                                uint8_t *response, uint16_t capacity, uint16_t *response_len);
+/* Do not mirror the active diagnostic transaction into the separate monitor stream. */
+rt_bool_t Inv_Ble_Trans_Active(uint16_t uart_no);
+
 /* 在线程中提交完整请求，新帧覆盖旧待发送帧，并取消旧在途请求的回复转发资格。 */
 rt_err_t Inv_Forward_Submit(uint16_t secondary_uart_no, const uint8_t *frame, uint16_t frame_len);
 

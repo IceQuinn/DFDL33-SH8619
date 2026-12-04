@@ -162,39 +162,39 @@ MSH_CMD_EXPORT(hj02c_send_test, hj02c_send_test);
 
 
 /* SPI 接收 */
-rt_size_t hj02c_spi_recv(struct rt_spi_device *device, void *buf)
+rt_size_t hj02c_spi_recv(struct rt_spi_device *device, void *buf, rt_size_t capacity)
 {
-//    uint8_t rcvd1;
-//    uint8_t rcvd2;
-    uint16_t rcvd;
-    uint8_t dummy = 0xFF;
+    uint8_t header[2];
+    uint16_t len = 0U;
+    rt_size_t received = 0U;
 
-    if(wait_irq_low(2000) != RT_EOK)
-    {
-        return -1;
+    if((buf == RT_NULL) || (capacity == 0U) || (wait_irq_low(2000) != RT_EOK)) {
+        return 0U;
     }
-
     rt_pin_write(HJ02C_CS_PIN, PIN_LOW);
     rt_hw_us_delay(2);
-
-//    rt_spi_transfer(device, &dummy, &rcvd1, 1);
-//    rt_spi_transfer(device, &dummy, &rcvd2, 1);
-//    rt_kprintf("rcvd1 = %d, rcvd2 = %d\n", rcvd1, rcvd2);
-//    rcvd = (rcvd2 << 8) | rcvd1;
-
-    rt_spi_transfer(device, &dummy, &rcvd, 2);
-
-    if (rcvd > 0 && rcvd <= 1024)
-    {
-        rt_spi_transfer(device, &dummy, buf, rcvd);
-//        rt_kprintf("[HJ02C RX] rcvd=%d\n", rcvd);
+    if(rt_spi_transfer(device, RT_NULL, header, sizeof(header)) == sizeof(header)) {
+        len = header[0] | ((uint16_t)header[1] << 8U);
+        if((len > 0U) && (len <= 1024U)) {
+            if(len <= capacity) {
+                if(rt_spi_transfer(device, RT_NULL, buf, len) == len) {
+                    received = len;
+                }
+            } else {
+                /* Drain a valid but oversized module packet without growing the RX buffer. */
+                while(len != 0U) {
+                    rt_size_t chunk = (len < capacity) ? len : capacity;
+                    if(rt_spi_transfer(device, RT_NULL, buf, chunk) != chunk) {
+                        break;
+                    }
+                    len -= chunk;
+                }
+            }
+        }
     }
-
-    rt_hw_us_delay(2);   // 等 SPI 硬件空闲再拉高 CS
+    rt_hw_us_delay(2);
     rt_pin_write(HJ02C_CS_PIN, PIN_HIGH);
-
-    wait_irq_high(500);  // 等 IRQ 恢复高
-
-    return rcvd;
+    (void)wait_irq_high(500);
+    return received;
 }
 

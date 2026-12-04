@@ -13,6 +13,7 @@
 #include "main_uart.h"
 
 #include "inv_data.h"
+#include "HJ02C.h"
 #include "inverter_protocol_library.h"
 
 #include "upgrade.h"
@@ -36,11 +37,13 @@ const R_WDataTypeDef R_WDataStruct[] =
 };
 
 #define DLT645_DATA_ID_LEN              4U  /* DL/T 645-2007数据标识DI0～DI3固定占4字节。 */
+#define DLT645_BLE_TRANS_DI 0x04000F00U
+#define DLT645_BLE_TRANS_REQUEST_MAX (UINT8_MAX - DLT645_DATA_ID_LEN - DLT645_WRITE_SECURITY_LEN - 1U)
 #define DLT645_WRITE_SECURITY_LEN       8U  /* 写数据命令中密码和操作者代码各占4字节。 */
 #define DLT645_POINT_DATA_MAX_LEN       (D07_DATA_MAX_NR - DLT645_DATA_ID_LEN) /* 单帧扣除数据标识后的最大业务数据长度。 */
 
 /* 645处理由串口管理线程串行调用，使用静态数据区避免在接收线程栈上放置252字节数组。 */
-static uint8_t g_dlt645_point_data[DLT645_POINT_DATA_MAX_LEN]; /* 保存读取回调生成的未加0x33业务数据。 */
+static uint8_t g_dlt645_point_data[UINT8_MAX]; /* 保存读取回调生成的未加0x33业务数据。 */
 
 /* 统一点表集中描述变量类和已经迁移的运行状态点，业务取数函数统一位于dlt645_data_api.c。 */
 static const Dlt645PointTypeDef g_dlt645_points[] =
@@ -74,6 +77,7 @@ static const Dlt645PointTypeDef g_dlt645_points[] =
     {0x04000D00U, 0xFFFFFFFFU, DLT645_ACCESS_READ | DLT645_ACCESS_WRITE, DLT645_CODEC_CUSTOM, DLT645_SELECTOR_NONE, 1U, 1, 1, 1, dlt645_read_voltage_calibration, dlt645_write_device_action, "voltage calibration"}, /* 读回调回复4字节浮点系数；长度1保留写一字节01触发异步校准，不直接写系数。 */
     {0x04800001U, 0xFFFFFFFFU, DLT645_ACCESS_READ, DLT645_CODEC_ASCII, DLT645_SELECTOR_NONE, 32U, 1, 0, 0, dlt645_read_firmware_version, RT_NULL, "manufacturer software version"}, /* 厂家软件版本号使用app_firmware_ver_ascll并固定返回32字节零填充ASCII。 */
     {0x04000E00U, 0xFFFFFFFFU, DLT645_ACCESS_READ | DLT645_ACCESS_WRITE, DLT645_CODEC_BLE_MONITOR, DLT645_SELECTOR_NONE, 1U, 1, 0, 0, dlt645_read_ble_monitor, dlt645_write_ble_monitor, "ble monitor switch"}, /* 读写均为1字节监听状态：01开启监听并重新计时，00关闭监听；其它取值按写值错误处理。 */
+    {DLT645_BLE_TRANS_DI, 0xFFFFFFFFU, DLT645_ACCESS_WRITE, DLT645_CODEC_RAW, DLT645_SELECTOR_NONE, 0U, 1, 0, 0, RT_NULL, RT_NULL, "ble modbus transparent transfer"}, /* Variable-length, Bluetooth-only write handled below. */
     // 标准645变量类实时数据按单项、对应数据块的业务顺序排列。
     {0x02010100U, 0xFFFFFFFFU, DLT645_ACCESS_READ, DLT645_CODEC_BCD, DLT645_SELECTOR_NONE, 2U, 10, 0, 0, dlt645_read_converter_phase_a_voltage, RT_NULL, "converter phase A voltage"}, /* 格式XXX.X V，内存值单位为0.1V。 */
     {0x0201FF00U, 0xFFFFFFFFU, DLT645_ACCESS_READ, DLT645_CODEC_CUSTOM, DLT645_SELECTOR_NONE, 6U, 10, 0, 0, dlt645_read_converter_voltage_block, RT_NULL, "converter three phase voltage"}, /* A相为本机电压，B、C相各回复两字节FF。 */
@@ -756,12 +760,45 @@ void dlt645_ctrl_read_data(uint8_t fun_c, uint32_t id,  uint8_t uart_no)
     translayerdl645_no_data_requested_ack(E_D07_CTRL_READ_DATA, uart_no); /* 对未知数据标识返回无请求数据异常。 */
 }
 
+static void dlt645_send_raw_write_response(const uint8_t *data, uint16_t data_len, uint8_t uart_no);
+
+static void dlt645_handle_ble_trans(const uint8_t *data, uint16_t len, uint8_t uart_no)
+{
+    uint16_t response_len = 0U;
+    rt_err_t result;
+
+    if(uart_no != HJ02C) {
+        dlt645_send_status_response(E_D07_CTRL_WRITE_DATA, E_D07_W_NO_DATA, uart_no);
+        return;
+    }
+    if((data == RT_NULL) || (len < DLT645_WRITE_SECURITY_LEN + 4U + 1U) ||
+       (len > DLT645_WRITE_SECURITY_LEN + DLT645_BLE_TRANS_REQUEST_MAX + 1U)) {
+        dlt645_send_status_response(E_D07_CTRL_WRITE_DATA, E_D07_W_ERR, uart_no);
+        return;
+    }
+    result = Inv_Ble_Trans_Exchange(data[len - 1U], data + DLT645_WRITE_SECURITY_LEN,
+                                   len - DLT645_WRITE_SECURITY_LEN - 1U, g_dlt645_point_data,
+                                   sizeof(g_dlt645_point_data), &response_len);
+    if(result == RT_EOK) {
+        dlt645_send_raw_write_response(g_dlt645_point_data, response_len, uart_no);
+    } else {
+        dlt645_send_status_response(E_D07_CTRL_WRITE_DATA,
+                                    (result == -RT_EEMPTY) ? E_D07_W_NO_DATA : E_D07_W_ERR,
+                                    uart_no);
+    }
+}
+
 /* 查找并执行写数据标识，统一完成权限、DI0、报文长度、业务回调和最终状态应答。 */
 void dlt645_ctrl_write_data(uint8_t fun_c, uint32_t id, uint8_t *p_buf, uint16_t len, uint8_t uart_no)
 {
     const Dlt645PointTypeDef *point = dlt645_point_find(id); /* 统一点表中与请求数据标识匹配的描述项。 */
     uint8_t err_code = E_D07_W_NO_DATA; /* 默认按未知点或无写权限回复无请求数据。 */
     uint16_t response_len = 0U; /* 写回调可为全量调节返回12个逐台状态。 */
+
+    if(id == DLT645_BLE_TRANS_DI) {
+        dlt645_handle_ble_trans(p_buf, len, uart_no);
+        return;
+    }
 
     RT_UNUSED(fun_c); /* 调用入口当前固定传入写数据功能码，状态应答层直接使用协议常量。 */
     if(point != RT_NULL) /* 仅匹配到已登记点后才检查权限并调用写处理函数。 */
@@ -813,6 +850,38 @@ void dlt645_ctrl_write_data(uint8_t fun_c, uint32_t id, uint8_t *p_buf, uint16_t
         return;
     }
     dlt645_send_status_response(E_D07_CTRL_WRITE_DATA, err_code, uart_no); /* 每个写请求只在顶层发送一次最终状态。 */
+}
+
+/* 生成控制码固定为0x94的写数据应答，数据域为蓝牙透传拿到的下行原始回复。 */
+static void dlt645_send_raw_write_response(const uint8_t *data, uint16_t data_len, uint8_t uart_no)
+{
+    uint32_t packlen = 0U; /* 当前应答帧已经写入g_packBuf的字节数。 */
+    uint16_t index;        /* 当前复制的下行回复字节下标。 */
+
+    if((data == RT_NULL) || (data_len == 0U) || (data_len > UINT8_MAX) ||
+       (data_len > (sizeof(g_packBuf) - 4U - D07_FRAME_LEN_MIN))) {
+        dlt645_send_status_response(E_D07_CTRL_WRITE_DATA, E_D07_W_ERR, uart_no);
+        return;
+    }
+
+    g_packBuf[packlen++] = 0xFEU; /* 保持工程现有应答格式，发送4个前导字节。 */
+    g_packBuf[packlen++] = 0xFEU;
+    g_packBuf[packlen++] = 0xFEU;
+    g_packBuf[packlen++] = 0xFEU;
+    g_packBuf[packlen++] = 0x68U; /* 写入第一个帧起始符。 */
+    for(index = 0U; index < DL645_ADDR_SIZE; ++index) {
+        g_packBuf[packlen++] = sg_dl645_addr_bcd[index]; /* 写入当前645从站地址。 */
+    }
+    g_packBuf[packlen++] = 0x68U; /* 写入第二个帧起始符。 */
+    g_packBuf[packlen++] = E_D07_CTRL_WRITE_DATA | 0x80U; /* D7置1表示从站正常应答。 */
+    g_packBuf[packlen++] = (uint8_t)data_len; /* 数据域只含下行回复本身。 */
+    for(index = 0U; index < data_len; ++index) {
+        g_packBuf[packlen++] = data[index]; /* 蓝牙透传要求原样复制，不加0x33。 */
+    }
+    dlt645_pack_base_end(g_packBuf, &packlen); /* 对完整帧计算校验和并追加结束符。 */
+    show_arr("dlt645 tx : ", g_packBuf, packlen); /* 输出完整应答便于核对透传回复。 */
+
+    (void)dlt645_data_ack(uart_no, g_packBuf, packlen);
 }
 
 void dlt645_upgrade_manage(uint32_t id, uint8_t *p_buf, uint16_t len)
