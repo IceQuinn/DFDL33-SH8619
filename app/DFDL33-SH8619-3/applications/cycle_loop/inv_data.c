@@ -205,6 +205,7 @@ void is_comm_ok(uint8_t inv_index)
 
     comm_status[inv_index]  = INV_COMM_OK;
     comm_err_cnt[inv_index] = 0;
+    rt_kprintf("INV%d comm ok, comm_status = %d\n", inv_index, comm_status[inv_index]);
 }
 
 void is_comm_err(uint8_t inv_index)
@@ -214,14 +215,16 @@ void is_comm_err(uint8_t inv_index)
     if(comm_err_cnt[inv_index] < ctu_cfg.comm_err_daily_max_count)
     {
         ++comm_err_cnt[inv_index];
-        if(comm_err_cnt[inv_index] < ctu_cfg.comm_err_daily_max_count)
-        {
+//        if(comm_err_cnt[inv_index] < ctu_cfg.comm_err_daily_max_count)
+//        {
             comm_status[inv_index]  = INV_COMM_ERR;
-        }
+//        }
     }
     else{
         comm_status[inv_index]  = INV_COMM_ERR;
     }
+
+    rt_kprintf("INV%d comm err, comm_status = %d\n", inv_index, comm_status[inv_index]);
 }
 
 
@@ -2976,6 +2979,7 @@ void comm_err_monitor_thread_entry(void *param)
                     EventTime event_time;
                     Get_EventTime(&event_time);
                     Send_CommErrEvent_Data(event_time, event_time, i);
+                    rt_kprintf("Set, comm_err_act[%d] = %d\n", i, comm_err_act[i]);
                 }
             }
             else if(INV_COMM_OK == comm_status[i])
@@ -2983,6 +2987,7 @@ void comm_err_monitor_thread_entry(void *param)
                 if(0 != comm_err_act[i])
                 {
                     comm_err_act[i] = 0;
+                    rt_kprintf("Reset, comm_err_act[%d] = %d\n", i, comm_err_act[i]);
                 }
             }
         }

@@ -39,6 +39,7 @@ const R_WDataTypeDef R_WDataStruct[] =
 #define DLT645_DATA_ID_LEN              4U  /* DL/T 645-2007数据标识DI0～DI3固定占4字节。 */
 #define DLT645_BLE_TRANS_DI 0x04000F00U
 #define DLT645_BLE_TRANS_REQUEST_MAX (UINT8_MAX - DLT645_DATA_ID_LEN - DLT645_WRITE_SECURITY_LEN - 1U)
+#define DLT645_BLE_TRANS_UART_LEN       1U  /* 透传请求和应答尾部各占1字节，用于指明Modbus报文下发的串口号。 */
 #define DLT645_WRITE_SECURITY_LEN       8U  /* 写数据命令中密码和操作者代码各占4字节。 */
 #define DLT645_POINT_DATA_MAX_LEN       (D07_DATA_MAX_NR - DLT645_DATA_ID_LEN) /* 单帧扣除数据标识后的最大业务数据长度。 */
 
@@ -760,7 +761,8 @@ void dlt645_ctrl_read_data(uint8_t fun_c, uint32_t id,  uint8_t uart_no)
     translayerdl645_no_data_requested_ack(E_D07_CTRL_READ_DATA, uart_no); /* 对未知数据标识返回无请求数据异常。 */
 }
 
-static void dlt645_send_raw_write_response(const uint8_t *data, uint16_t data_len, uint8_t uart_no);
+static void dlt645_send_raw_write_response(const uint8_t *data, uint16_t data_len,
+                                           uint8_t target_uart_no, uint8_t uart_no);
 
 static void dlt645_handle_ble_trans(const uint8_t *data, uint16_t len, uint8_t uart_no)
 {
@@ -780,7 +782,7 @@ static void dlt645_handle_ble_trans(const uint8_t *data, uint16_t len, uint8_t u
                                    len - DLT645_WRITE_SECURITY_LEN - 1U, g_dlt645_point_data,
                                    sizeof(g_dlt645_point_data), &response_len);
     if(result == RT_EOK) {
-        dlt645_send_raw_write_response(g_dlt645_point_data, response_len, uart_no);
+        dlt645_send_raw_write_response(g_dlt645_point_data, response_len, data[len - 1U], uart_no);
     } else {
         dlt645_send_status_response(E_D07_CTRL_WRITE_DATA,
                                     (result == -RT_EEMPTY) ? E_D07_W_NO_DATA : E_D07_W_ERR,
@@ -852,17 +854,22 @@ void dlt645_ctrl_write_data(uint8_t fun_c, uint32_t id, uint8_t *p_buf, uint16_t
     dlt645_send_status_response(E_D07_CTRL_WRITE_DATA, err_code, uart_no); /* 每个写请求只在顶层发送一次最终状态。 */
 }
 
-/* 生成控制码固定为0x94的写数据应答，数据域为蓝牙透传拿到的下行原始回复。 */
-static void dlt645_send_raw_write_response(const uint8_t *data, uint16_t data_len, uint8_t uart_no)
+/* 生成控制码固定为0x94的写数据应答，数据域依次为数据标识、蓝牙透传的下行原始回复和尾部串口号。 */
+static void dlt645_send_raw_write_response(const uint8_t *data, uint16_t data_len,
+                                           uint8_t target_uart_no, uint8_t uart_no)
 {
     uint32_t packlen = 0U; /* 当前应答帧已经写入g_packBuf的字节数。 */
     uint16_t index;        /* 当前复制的下行回复字节下标。 */
+    uint16_t field_len;    /* 数据域长度：4字节数据标识、Modbus回复字节和尾部1字节串口号。 */
 
+    /* 数据域需要容纳数据标识、Modbus回复和1字节串口号，留出645帧头和校验余量后再判定长度。 */
     if((data == RT_NULL) || (data_len == 0U) || (data_len > UINT8_MAX) ||
-       (data_len > (sizeof(g_packBuf) - 4U - D07_FRAME_LEN_MIN))) {
+       ((uint32_t)data_len + DLT645_DATA_ID_LEN + DLT645_BLE_TRANS_UART_LEN >
+        (sizeof(g_packBuf) - 4U - D07_FRAME_LEN_MIN))) {
         dlt645_send_status_response(E_D07_CTRL_WRITE_DATA, E_D07_W_ERR, uart_no);
         return;
     }
+    field_len = (uint16_t)(DLT645_DATA_ID_LEN + data_len + DLT645_BLE_TRANS_UART_LEN); /* 数据标识、Modbus回复和尾部串口号。 */
 
     g_packBuf[packlen++] = 0xFEU; /* 保持工程现有应答格式，发送4个前导字节。 */
     g_packBuf[packlen++] = 0xFEU;
@@ -874,10 +881,15 @@ static void dlt645_send_raw_write_response(const uint8_t *data, uint16_t data_le
     }
     g_packBuf[packlen++] = 0x68U; /* 写入第二个帧起始符。 */
     g_packBuf[packlen++] = E_D07_CTRL_WRITE_DATA | 0x80U; /* D7置1表示从站正常应答。 */
-    g_packBuf[packlen++] = (uint8_t)data_len; /* 数据域只含下行回复本身。 */
+    g_packBuf[packlen++] = (uint8_t)field_len; /* 数据域为数据标识、Modbus回复和尾部1字节目标串口号。 */
+    g_packBuf[packlen++] = (uint8_t)(DLT645_BLE_TRANS_DI & 0xFFU) + 0x33U;        /* 数据标识回显DI0～DI3，让App据此确认应答归属。 */
+    g_packBuf[packlen++] = (uint8_t)((DLT645_BLE_TRANS_DI >> 8U) & 0xFFU) + 0x33U;
+    g_packBuf[packlen++] = (uint8_t)((DLT645_BLE_TRANS_DI >> 16U) & 0xFFU) + 0x33U;
+    g_packBuf[packlen++] = (uint8_t)((DLT645_BLE_TRANS_DI >> 24U) & 0xFFU) + 0x33U;
     for(index = 0U; index < data_len; ++index) {
-        g_packBuf[packlen++] = data[index]; /* 蓝牙透传要求原样复制，不加0x33。 */
+        g_packBuf[packlen++] = data[index] + 0x33U; /* 数据域统一加0x33，与下行请求的解码方式对称。 */
     }
+    g_packBuf[packlen++] = target_uart_no + 0x33U; /* 尾部1字节：本次透传的Modbus报文实际下发的串口号，同样加0x33。 */
     dlt645_pack_base_end(g_packBuf, &packlen); /* 对完整帧计算校验和并追加结束符。 */
     show_arr("dlt645 tx : ", g_packBuf, packlen); /* 输出完整应答便于核对透传回复。 */
 
