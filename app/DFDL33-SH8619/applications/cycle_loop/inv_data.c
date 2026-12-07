@@ -24,7 +24,7 @@
 #define INV_DATA_PERIODIC_POINT_COUNT     18U
 #define INV_DATA_POINT_COUNT              29U
 #define INV_DATA_RESPONSE_TIMEOUT_TICKS  1000U
-#define INV_BLE_QUEUE_TICKS (RT_TICK_PER_SECOND)
+#define INV_BLE_QUEUE_TICKS (2U * RT_TICK_PER_SECOND) /* 识别间隙与空闲期都可插入透传，排队窗口放宽到2秒。 */
 #define INV_BLE_REPLY_TICKS (RT_TICK_PER_SECOND)
 #define INV_DATA_POLL_TICKS               10U
 #define INV_DATA_TIME_CHECK_TICKS        1000U
@@ -133,6 +133,7 @@ typedef struct Inv_Data_Port_Config {
 typedef struct Inv_Data_Port_Context {
     uint8_t port_index;                      /* 只读端口配置表下标，范围0～2。 */
     volatile rt_bool_t poll_enabled;         /* 识别结束后才允许本端口抄读和控制，防止两类事务占用同一串口。 */
+    volatile rt_bool_t scan_active;          /* RT_TRUE表示识别状态机持有本端口线路，抄读侧只收尾不发起。 */
     uint8_t archive_index;                   /* 下一次查找数据点使用的档案槽位游标。 */
     uint8_t point_index;                     /* 周期抄读下一点下标，范围0～17。 */
     uint8_t active_archive_index;            /* 当前已发送请求所属的档案槽位下标。 */
@@ -2358,6 +2359,11 @@ static void inv_data_process_port(Inv_Data_Port_Context_t *context, rt_tick_t no
         return;
     }
 
+    /* 识别状态机持有本端口线路时只允许在途事务收尾，禁止发起抄读、控制、转发或透传。 */
+    if(context->scan_active == RT_TRUE) {
+        return;
+    }
+
     /* 当前端口没有线上事务时优先执行控制，避免10秒设备空闲延迟实时命令。 */
     if(inv_control_queue_has_request(&context->control_queue) == RT_TRUE) {
         inv_control_send_next_request(context);
@@ -2496,6 +2502,20 @@ void Inv_Data_Enable_Port(uint16_t uart_no)
             }
             g_inv_data_ports[index].poll_enabled = RT_TRUE;
             rt_kprintf("%s uart[%d] periodic scheduler enabled\n", get_char_time(), uart_no); /* 表示已交接，实际发送仍取决于有效档案和周期开关。 */
+            return;
+        }
+    }
+}
+
+/* 记录第一路线路归属：识别态（就绪、等待、空闲）由识别状态机独占，休眠交接后才放开抄读侧。 */
+void Inv_Data_Set_Scan_Active(uint16_t uart_no, rt_bool_t active)
+{
+    uint8_t index; /* 当前检查的端口配置下标。 */
+
+    /* 遍历端口配置表，把标志写到串口号匹配的端口上下文。 */
+    for(index = 0U; index < INV_DATA_PORT_COUNT; ++index) {
+        if(g_inv_data_port_configs[index].uart_no == uart_no) {
+            g_inv_data_ports[index].scan_active = active;
             return;
         }
     }
@@ -2756,6 +2776,49 @@ rt_bool_t Inv_Forward_Scan_Step(uint16_t primary_uart_no, rt_tick_t now)
         return RT_TRUE;
     }
     return RT_FALSE;
+}
+
+/* 由自动识别在识别事务结束点和空闲期调用：只推进蓝牙透传与第二路转发，不触发抄读或控制。 */
+rt_bool_t Inv_Data_Cycle_Gap_Step(uint16_t primary_uart_no, rt_tick_t now)
+{
+    Inv_Data_Port_Context_t *context = inv_forward_find_primary(primary_uart_no); /* 对应第一路上下文。 */
+    rt_bool_t busy = RT_FALSE; /* RT_TRUE表示本轮线上事务被透传或转发占用。 */
+
+    RT_UNUSED(now);
+
+    if((context == RT_NULL) || (g_inv_data_initialized != RT_TRUE)) {
+        return RT_FALSE;
+    }
+
+    /* 蓝牙透传占用本端口时只推进其收发，识别不得插入自己的请求。 */
+    if(context->state == INV_DATA_PORT_WAIT_BLE_RESPONSE) {
+        inv_ble_wait_response(context);
+        return RT_TRUE;
+    }
+    /* 第二路转发正在等待回复时先结束该事务，识别同样需要等待。 */
+    if(context->state == INV_DATA_PORT_WAIT_FORWARD_RESPONSE) {
+        if(context->rx_ready == RT_TRUE) {
+            inv_forward_handle_response(context);
+        }
+        else if((rt_tick_t)(rt_tick_get() - context->request_tick) >= INV_DATA_RESPONSE_TIMEOUT_TICKS) {
+            rt_kprintf("%s uart[%d] gap forward from uart[%d] no reply within 1s\n", get_char_time(), primary_uart_no, g_inv_data_port_configs[context->port_index].secondary_uart_no);
+            inv_forward_finish(context);
+        }
+        return RT_TRUE;
+    }
+    /* 端口不在任何抄读或控制事务中时，优先插入一帧蓝牙透传。 */
+    if(inv_data_state_waiting_response(context->state) != RT_TRUE) {
+        inv_ble_try_send(context);
+        busy = (context->state == INV_DATA_PORT_WAIT_BLE_RESPONSE) ? RT_TRUE : RT_FALSE;
+        /* 蓝牙没有可利用请求或已被拒绝时，继续给第二路一帧转发机会。 */
+        if((busy != RT_TRUE) &&
+           ((context->forward_allowed == RT_TRUE) || (inv_forward_port_has_archive(context) != RT_TRUE))) {
+            if(inv_forward_send_next(context) == RT_TRUE) {
+                busy = RT_TRUE;
+            }
+        }
+    }
+    return busy;
 }
 
 /* 在临界区内分配唯一请求流水号，发生uint32_t回绕时跳过保留值0。 */

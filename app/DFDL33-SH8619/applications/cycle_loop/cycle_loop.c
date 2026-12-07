@@ -26,6 +26,12 @@
 #define CYCLE_LOOP_PROBE_REG_COUNT           1U
 #define CYCLE_LOOP_RX_FRAME_SIZE            MODBUS_RTU_ADU_MAX
 
+/* 一轮识别结束后的端口空闲时间，期满后从地址1重新开始下一轮识别。 */
+#define CYCLE_LOOP_IDLE_TICKS          (10U * RT_TICK_PER_SECOND)
+
+/* 关闭自动识别的报文打印，只保留建档和轮次结果日志。 */
+#define CYCLE_LOOP_FRAME_LOG_ENABLE            0
+
 /* 搜索分为固定探测和协议识别两个阶段，只有固定探测收到回复后才进入协议识别。 */
 typedef enum Cycle_Loop_Scan_Phase {
     CYCLE_LOOP_PHASE_PROBE = 0,         /* 使用03功能码、寄存器地址0、数量1搜索从站地址。 */
@@ -36,7 +42,8 @@ typedef enum Cycle_Loop_Scan_Phase {
 typedef enum Cycle_Loop_Scan_State {
     CYCLE_LOOP_SCAN_READY = 0,          /* 当前串口可以组成并发送下一帧请求。 */
     CYCLE_LOOP_SCAN_WAIT_RESPONSE,      /* 请求已经完整写入串口，等待接收帧或者1秒超时。 */
-    CYCLE_LOOP_SCAN_STOPPED             /* 地址或协议扫描结束，不再发送该串口请求。 */
+    CYCLE_LOOP_SCAN_IDLE,               /* 本轮识别已经结束，等待空闲期后重新开始下一轮。 */
+    CYCLE_LOOP_SCAN_SLEEPING            /* 端口已建档，识别休眠，档案删除后重新开始识别。 */
 } Cycle_Loop_Scan_State_t;
 
 /* 单个串口的扫描上下文，三个实例分别保存扫描游标、超时节拍和接收邮箱。 */
@@ -53,6 +60,7 @@ typedef struct Cycle_Loop_Uart_Context {
     uint8_t feature_func_code;          /* 当前协议特征寄存器使用的读功能码。 */
     uint8_t feature_byte_order;         /* 当前协议特征数据的字节排列方式。 */
     rt_tick_t request_tick;             /* 最近一次请求完整写入串口时的系统tick。 */
+    rt_tick_t idle_tick;                /* 进入空闲等待时记录的系统tick，用于计算10秒空闲期。 */
 
     uint8_t rx_frame[CYCLE_LOOP_RX_FRAME_SIZE]; /* 通信接收层提交的完整Modbus响应帧。 */
     uint16_t rx_frame_len;              /* 接收邮箱中响应帧的有效字节数。 */
@@ -120,11 +128,18 @@ static void cycle_loop_print_frame(const Cycle_Loop_Uart_Context_t *context,
                                    const uint8_t *frame,
                                    uint16_t frame_len)
 {
+#if CYCLE_LOOP_FRAME_LOG_ENABLE
     char frame_name[64];                 /* 交给show_arr打印的请求报文说明。 */
 
     /* 将串口、请求类型和从站地址组合成一条可读的报文标题。 */
     rt_snprintf(frame_name, sizeof(frame_name), "uart[%d] %s addr[%d] request", context->uart_no, request_type, context->slave_addr);
     show_arr(frame_name, frame, frame_len); /* 按统一数组格式打印完整请求报文。 */
+#else
+    RT_UNUSED(context);
+    RT_UNUSED(request_type);
+    RT_UNUSED(frame);
+    RT_UNUSED(frame_len);
+#endif
 }
 
 /* 解析完成后打印原始响应和解析结果，校验失败时也保留完整报文用于定位问题。 */
@@ -134,19 +149,49 @@ static void cycle_loop_print_response(const Cycle_Loop_Uart_Context_t *context,
                                       const uint8_t *frame,
                                       uint16_t frame_len)
 {
+#if CYCLE_LOOP_FRAME_LOG_ENABLE
     char frame_name[80];                 /* 交给show_arr打印的响应报文说明。 */
 
     /* 将解析结果写入标题，原始报文和校验结论可以在同一条日志中查看。 */
     rt_snprintf(frame_name, sizeof(frame_name), "uart[%d] %s addr[%d] reply[%s]", context->uart_no, response_type, context->slave_addr, modbus_m_parse_result_text(parse_result));
     show_arr(frame_name, frame, frame_len); /* 解析成功或失败都打印完整响应报文。 */
+#else
+    RT_UNUSED(context);
+    RT_UNUSED(response_type);
+    RT_UNUSED(parse_result);
+    RT_UNUSED(frame);
+    RT_UNUSED(frame_len);
+#endif
 }
 
-/* 停止指定串口的搜索并清空该串口尚未处理的旧响应。 */
-static void cycle_loop_stop_uart(Cycle_Loop_Uart_Context_t *context)
+/* 端口已建档时停止识别并进入休眠，档案删除后由每秒复查重新开始识别。 */
+static void cycle_loop_sleep_uart(Cycle_Loop_Uart_Context_t *context)
 {
-    context->state = CYCLE_LOOP_SCAN_STOPPED;
+    context->state = CYCLE_LOOP_SCAN_SLEEPING;
     context->rx_ready = RT_FALSE;
-    rt_kprintf("%s uart[%d] device scan stopped\n", get_char_time(), context->uart_no);
+}
+
+/* 一轮识别结束（未建档或建档失败）后进入10秒空闲期，空闲期内只服务透传。 */
+static void cycle_loop_idle_uart(Cycle_Loop_Uart_Context_t *context, rt_tick_t now)
+{
+    context->phase = CYCLE_LOOP_PHASE_PROBE;
+    context->protocol_index = 0U;
+    context->slave_addr = CYCLE_LOOP_SCAN_ADDR_FIRST;
+    context->rx_ready = RT_FALSE;
+    context->idle_tick = now;
+    context->state = CYCLE_LOOP_SCAN_IDLE;
+    rt_kprintf("%s uart[%d] scan round finished, %d seconds idle before next scan\n", get_char_time(), context->uart_no, (int)(CYCLE_LOOP_IDLE_TICKS / RT_TICK_PER_SECOND));
+}
+
+/* 空闲期满或档案被删除后，从地址1开始新一轮识别并开放该端口的抄读调度。 */
+static void cycle_loop_restart_uart(Cycle_Loop_Uart_Context_t *context)
+{
+    context->phase = CYCLE_LOOP_PHASE_PROBE;
+    context->protocol_index = 0U;
+    context->slave_addr = CYCLE_LOOP_SCAN_ADDR_FIRST;
+    context->rx_ready = RT_FALSE;
+    context->state = CYCLE_LOOP_SCAN_READY;
+    Inv_Data_Enable_Port(context->uart_no); /* 识别期间暂停抄读，重新开始识别前开放端口调度。 */
 }
 
 /* 只有完整报文写入串口后才进入等待状态，避免发送失败也被误判成接收超时。 */
@@ -170,7 +215,7 @@ static rt_bool_t cycle_loop_send_frame(Cycle_Loop_Uart_Context_t *context,
     /* 实际写入长度与报文长度不一致时，当前串口发送失败。 */
     if(written_size != frame_len) {
         rt_kprintf("%s uart[%d] could not send full %s request, expected[%d], sent[%d]\n", get_char_time(), context->uart_no, request_type, frame_len, written_size);
-        cycle_loop_stop_uart(context);  /* 串口不可用时停止本端口，另外两个端口继续运行。 */
+        cycle_loop_idle_uart(context, rt_tick_get()); /* 串口未能写入，本轮结束并进入空闲期后自动重试。 */
         return RT_FALSE;
     }
 
@@ -178,7 +223,7 @@ static rt_bool_t cycle_loop_send_frame(Cycle_Loop_Uart_Context_t *context,
     return RT_TRUE;
 }
 
-/* 固定探测超时后增加Modbus地址，地址10仍超时则停止该串口。 */
+/* 固定探测超时后增加Modbus地址，地址10仍超时则结束本轮识别并进入空闲期。 */
 static void cycle_loop_advance_probe_addr(Cycle_Loop_Uart_Context_t *context)
 {
     /* 当前地址没有达到10时切换到下一个Modbus地址继续探测。 */
@@ -187,9 +232,9 @@ static void cycle_loop_advance_probe_addr(Cycle_Loop_Uart_Context_t *context)
         /* READY使下一次10ms调度立即按新地址重新组帧，不在本次超时处理中直接发送。 */
         context->state = CYCLE_LOOP_SCAN_READY;
     }
-    /* 地址10仍未收到响应时结束当前串口的探测。 */
+    /* 地址10仍未收到响应时本轮识别结束，进入空闲期后自动开始下一轮。 */
     else {
-        cycle_loop_stop_uart(context);
+        cycle_loop_idle_uart(context, rt_tick_get());
     }
 }
 
@@ -311,7 +356,7 @@ static void cycle_loop_send_probe_request(Cycle_Loop_Uart_Context_t *context)
                              sizeof(frame),
                              &frame_len) != RT_EOK) {
         rt_kprintf("%s uart[%d] addr[%d] could not build address probe request\n", get_char_time(), context->uart_no, context->slave_addr);
-        cycle_loop_stop_uart(context);
+        cycle_loop_idle_uart(context, rt_tick_get()); /* 组帧失败按本轮结束处理，空闲期后重试。 */
         return;
     }
     cycle_loop_send_frame(context, "probe", frame, frame_len); /* 统一完成打印、串口写入和超时起点记录。 */
@@ -362,7 +407,7 @@ static void cycle_loop_send_feature_request(Cycle_Loop_Uart_Context_t *context)
         return;
     }
 
-    cycle_loop_stop_uart(context);       /* 所有有效协议均已测试，结束该串口搜索。 */
+    cycle_loop_idle_uart(context, rt_tick_get()); /* 所有有效协议均已测试，本轮识别结束并进入空闲期。 */
 }
 
 /* 从接收邮箱安全取出一帧，复制完成后立即释放邮箱供接收线程继续使用。 */
@@ -459,7 +504,7 @@ static void cycle_loop_handle_feature_response(Cycle_Loop_Uart_Context_t *contex
 
         if((cycle_loop_uart_to_archive_port(context->uart_no, &archive_port) == RT_TRUE) &&
            (Inv_Archive_Port_Is_Occupied(archive_port) != 0U)) { /* 等待响应期间已被手动建档时直接交接，不再自动重复建档。 */
-            cycle_loop_stop_uart(context);
+            cycle_loop_sleep_uart(context);
             return;
         }
     }
@@ -473,11 +518,14 @@ static void cycle_loop_handle_feature_response(Cycle_Loop_Uart_Context_t *contex
                                          context->feature_lower_limit,
                                          context->feature_upper_limit) == RT_TRUE)) {
         rt_kprintf("%s uart[%d] addr[%d] matched protocol[%d], feature[%u], range[%u, %u]\n", get_char_time(), context->uart_no, context->slave_addr, context->protocol_index, (unsigned int)feature_value, (unsigned int)context->feature_lower_limit, (unsigned int)context->feature_upper_limit);
-        /* 识别成功后立即写入档案并保存Flash，无论保存结果如何都结束本串口搜索。 */
-        if(cycle_loop_add_matched_archive(context) != RT_TRUE) { /* 匹配成功但建档失败时明确打印，抄读只依据实际有效档案。 */
-            rt_kprintf("%s uart[%d] matched device archive creation failed\n", get_char_time(), context->uart_no);
+        /* 识别成功后立即写入档案并保存Flash，无论保存结果如何都结束本轮识别。 */
+        if(cycle_loop_add_matched_archive(context) == RT_TRUE) {
+            cycle_loop_sleep_uart(context); /* 建档成功：端口交由周期抄读，档案删除后再重新识别。 */
         }
-        cycle_loop_stop_uart(context);
+        else {
+            rt_kprintf("%s uart[%d] matched device archive creation failed\n", get_char_time(), context->uart_no);
+            cycle_loop_idle_uart(context, rt_tick_get()); /* 建档失败：本轮结束，空闲期后继续识别。 */
+        }
         return;
     }
 
@@ -527,26 +575,31 @@ static void cycle_loop_process_uart(Cycle_Loop_Uart_Context_t *context,
         /* 使用无符号tick差值可兼容rt_tick_get()计数自然回绕。 */
         else if((rt_tick_t)(now - context->request_tick) >=
                 CYCLE_LOOP_RESPONSE_TIMEOUT_TICKS) {
-            /* 固定探测超时后增加Modbus地址，地址10超时后停止端口。 */
+            /* 固定探测超时后增加Modbus地址，地址10超时后本轮结束进入空闲期。 */
             if(context->phase == CYCLE_LOOP_PHASE_PROBE) {
-                rt_kprintf("%s uart[%d] addr[%d] no address probe reply within 1s\n", get_char_time(), context->uart_no, context->slave_addr);
                 cycle_loop_advance_probe_addr(context);
             }
             /* 特征识别超时后保留设备地址，只切换到下一条有效协议。 */
             else {
-                rt_kprintf("%s uart[%d] protocol[%d] no feature reply within 1s\n", get_char_time(), context->uart_no, context->protocol_index);
                 cycle_loop_advance_protocol(context);
             }
         }
         break;
 
-    case CYCLE_LOOP_SCAN_STOPPED:
+    case CYCLE_LOOP_SCAN_IDLE:
+        /* 空闲期以进入时刻为起点计算，被透传占用顺延时实际空闲时间会超过10秒。 */
+        if((rt_tick_t)(now - context->idle_tick) >= CYCLE_LOOP_IDLE_TICKS) {
+            cycle_loop_restart_uart(context); /* 空闲期满，从地址1开始下一轮识别。 */
+        }
+        break;
+
+    case CYCLE_LOOP_SCAN_SLEEPING:
     default:
         break;
     }
 }
 
-/* 只启动空闲端口的识别状态机，已有有效档案占用的端口保持STOPPED。 */
+/* 只启动空闲端口的识别状态机，已有有效档案占用的端口进入休眠。 */
 static uint8_t Inv_Archive_Idle_Uarts(void)
 {
     uint8_t index;                     /* 当前正在初始化的物理扫描端口下标。 */
@@ -561,9 +614,9 @@ static uint8_t Inv_Archive_Idle_Uarts(void)
         g_scan_uarts[index].phase = CYCLE_LOOP_PHASE_PROBE;
         g_scan_uarts[index].slave_addr = CYCLE_LOOP_SCAN_ADDR_FIRST;
 
-        /* 端口已有有效档案时跳过自动识别，避免干扰已建档设备。 */
+        /* 端口已有有效档案时休眠，档案删除后由每秒复查重新开始识别。 */
         if(Inv_Archive_Port_Is_Occupied(g_scan_port_map[index].archive_port) != 0U) {
-            g_scan_uarts[index].state = CYCLE_LOOP_SCAN_STOPPED;
+            g_scan_uarts[index].state = CYCLE_LOOP_SCAN_SLEEPING;
             rt_kprintf("%s uart[%d] port[%d] already has an archive, device scan skipped\n", get_char_time(), g_scan_port_map[index].uart_no, g_scan_port_map[index].archive_port);
         }
         /* 端口没有有效档案时启动独立的自动识别状态机。 */
@@ -627,6 +680,11 @@ void cycle_loop_thread_entry(void *parameter)
     Inv_Data_Init(); /* 上电只初始化一次，端口切换时不能清除其他端口的实时数据和事务。 */
     Inv_Archive_Idle_Uarts(); /* 根据有效档案占用情况启动所有空闲端口的自动识别。 */
 
+    /* 识别端口也开放调度，透传只经Inv_Data_Cycle_Gap_Step推进；无档案时抄读与控制自然不产生请求。 */
+    for(index = 0U; index < CYCLE_LOOP_SCAN_PORT_COUNT; ++index) {
+        Inv_Data_Enable_Port(g_scan_uarts[index].uart_no);
+    }
+
     /* 识别与抄读统一长期调度，空档案时也不退出，以支持后续手动建档。 */
     while(1) {
         rt_tick_t now = rt_tick_get(); /* 本轮三个端口共用同一个系统tick快照。 */
@@ -635,33 +693,47 @@ void cycle_loop_thread_entry(void *parameter)
         for(index = 0U; index < CYCLE_LOOP_SCAN_PORT_COUNT; ++index) {
             Cycle_Loop_Uart_Context_t *context = &g_scan_uarts[index]; /* 当前物理端口的识别事务上下文。 */
             rt_bool_t was_waiting_response; /* 本轮进入前是否正在等待一项识别回复。 */
+            rt_bool_t port_occupied; /* 当前端口是否已被有效档案占用。 */
 
-            if((context->state != CYCLE_LOOP_SCAN_STOPPED) &&
-               (context->state != CYCLE_LOOP_SCAN_WAIT_RESPONSE) &&
-               (Inv_Archive_Port_Is_Occupied(g_scan_port_map[index].archive_port) != 0U)) { /* 手动建档后先结束已发送事务，再停止识别以免重复建档。 */
-                cycle_loop_stop_uart(context);
+            port_occupied = (Inv_Archive_Port_Is_Occupied(g_scan_port_map[index].archive_port) != 0U) ? RT_TRUE : RT_FALSE;
+
+            /* 识别中或空闲期出现人工档案时立即休眠，避免与周期抄读争用同一串口。 */
+            if((port_occupied == RT_TRUE) &&
+               ((context->state == CYCLE_LOOP_SCAN_READY) || (context->state == CYCLE_LOOP_SCAN_IDLE))) {
+                cycle_loop_sleep_uart(context);
             }
-            if(context->state != CYCLE_LOOP_SCAN_STOPPED) { /* 仅推进仍在识别的端口，不影响已开放端口抄读。 */
-                /* 一项识别结束后最多插入一帧转发；转发等待期间识别状态保持不变。 */
-                if(Inv_Forward_Scan_Step(context->uart_no, now) == RT_TRUE) {
+            /* 休眠端口档案被删除时先空闲10秒，再重新开始自动识别。 */
+            if((port_occupied == RT_FALSE) && (context->state == CYCLE_LOOP_SCAN_SLEEPING)) {
+                cycle_loop_idle_uart(context, now);
+            }
+
+            /* 休眠端口不推进识别；等待响应时也必须进入，否则收帧和1秒超时会被永久跳过。 */
+            if(context->state != CYCLE_LOOP_SCAN_SLEEPING) {
+                was_waiting_response = (context->state == CYCLE_LOOP_SCAN_WAIT_RESPONSE) ? RT_TRUE : RT_FALSE;
+                /* 仅在识别没有在途事务时允许透传抢线，避免透传把识别超时饿死。 */
+                if((was_waiting_response != RT_TRUE) &&
+                   (Inv_Data_Cycle_Gap_Step(context->uart_no, now) == RT_TRUE)) {
                     continue;
                 }
-                was_waiting_response = (context->state == CYCLE_LOOP_SCAN_WAIT_RESPONSE) ? RT_TRUE : RT_FALSE;
                 if(context->state == CYCLE_LOOP_SCAN_READY) {
                     Inv_Forward_Consume_Allowance(context->uart_no); /* 即将发送下一识别请求，未使用机会到此结束。 */
                 }
                 cycle_loop_process_uart(context, now);
+                /* 识别事务（收帧或超时）在本拍结束时，才向透传发放一次机会。 */
                 if((was_waiting_response == RT_TRUE) &&
-                   (context->state != CYCLE_LOOP_SCAN_WAIT_RESPONSE)) { /* 收到回复或超时都表示一项识别事务已经完成。 */
+                   (context->state != CYCLE_LOOP_SCAN_WAIT_RESPONSE)) {
                     Inv_Forward_Allow(context->uart_no);
                 }
             }
-            if(context->state == CYCLE_LOOP_SCAN_STOPPED) { /* 本端口结束即可开放，已有档案的端口从首轮开始抄读。 */
+            if(context->state == CYCLE_LOOP_SCAN_SLEEPING) { /* 休眠端口交由周期抄读，已有档案的端口从首轮开始抄读。 */
                 Inv_Data_Enable_Port(context->uart_no);
             }
+            /* 识别态（就绪、等待、空闲）独占本端口线路，抄读侧只收尾不发新请求；休眠交接后才放开。 */
+            Inv_Data_Set_Scan_Active(context->uart_no,
+                                     (context->state == CYCLE_LOOP_SCAN_SLEEPING) ? RT_FALSE : RT_TRUE);
         }
 
-        Inv_Data_Poll_Step(now); /* 只处理已开放端口的周期读写，识别端口不会发送控制或抄读请求。 */
+        Inv_Data_Poll_Step(now); /* 只处理已开放端口的周期读写，识别中端口不会发送控制或抄读请求。 */
         rt_thread_mdelay(CYCLE_LOOP_THREAD_POLL_MS); /* 每轮休眠10ms释放CPU，各端口等待均不阻塞调度。 */
     }
 }
