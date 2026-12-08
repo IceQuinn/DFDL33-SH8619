@@ -180,7 +180,7 @@ static void cycle_loop_idle_uart(Cycle_Loop_Uart_Context_t *context, rt_tick_t n
     context->rx_ready = RT_FALSE;
     context->idle_tick = now;
     context->state = CYCLE_LOOP_SCAN_IDLE;
-    rt_kprintf("%s uart[%d] scan round finished, %d seconds idle before next scan\n", get_char_time(), context->uart_no, (int)(CYCLE_LOOP_IDLE_TICKS / RT_TICK_PER_SECOND));
+    // rt_kprintf("%s uart[%d] scan round finished, %d seconds idle before next scan\n", get_char_time(), context->uart_no, (int)(CYCLE_LOOP_IDLE_TICKS / RT_TICK_PER_SECOND));
 }
 
 /* 空闲期满或档案被删除后，从地址1开始新一轮识别并开放该端口的抄读调度。 */
