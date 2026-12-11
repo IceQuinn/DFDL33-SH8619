@@ -43,7 +43,7 @@ typedef enum Cycle_Loop_Scan_State {
     CYCLE_LOOP_SCAN_READY = 0,          /* 当前串口可以组成并发送下一帧请求。 */
     CYCLE_LOOP_SCAN_WAIT_RESPONSE,      /* 请求已经完整写入串口，等待接收帧或者1秒超时。 */
     CYCLE_LOOP_SCAN_IDLE,               /* 本轮识别已经结束，等待空闲期后重新开始下一轮。 */
-    CYCLE_LOOP_SCAN_SLEEPING            /* 端口已建档，识别休眠，档案删除后重新开始识别。 */
+    CYCLE_LOOP_SCAN_SLEEPING            /* 端口已建档，识别休眠，档案删除后保持休眠，仅上电重新判定。 */
 } Cycle_Loop_Scan_State_t;
 
 /* 单个串口的扫描上下文，三个实例分别保存扫描游标、超时节拍和接收邮箱。 */
@@ -65,6 +65,7 @@ typedef struct Cycle_Loop_Uart_Context {
     uint8_t rx_frame[CYCLE_LOOP_RX_FRAME_SIZE]; /* 通信接收层提交的完整Modbus响应帧。 */
     uint16_t rx_frame_len;              /* 接收邮箱中响应帧的有效字节数。 */
     volatile rt_bool_t rx_ready;        /* RT_TRUE表示邮箱中存在待处理响应帧。 */
+    rt_bool_t suspend_logged;           /* RT_TRUE表示休眠端口因档案被删除而停扫的日志已经打印。 */
 } Cycle_Loop_Uart_Context_t;
 
 /* 一项映射同时保存串口管理层编号和档案协议端口号，两套编号不要求数值相同。 */
@@ -164,11 +165,12 @@ static void cycle_loop_print_response(const Cycle_Loop_Uart_Context_t *context,
 #endif
 }
 
-/* 端口已建档时停止识别并进入休眠，档案删除后由每秒复查重新开始识别。 */
+/* 端口已建档时停止识别并进入休眠，档案删除后保持休眠，只有重新上电才按档案占用情况重新判定。 */
 static void cycle_loop_sleep_uart(Cycle_Loop_Uart_Context_t *context)
 {
     context->state = CYCLE_LOOP_SCAN_SLEEPING;
     context->rx_ready = RT_FALSE;
+    context->suspend_logged = RT_FALSE; /* 休眠期间档案再次被删除时需要重新打印一次停扫日志。 */
 }
 
 /* 一轮识别结束（未建档或建档失败）后进入10秒空闲期，空闲期内只服务透传。 */
@@ -183,7 +185,7 @@ static void cycle_loop_idle_uart(Cycle_Loop_Uart_Context_t *context, rt_tick_t n
     // rt_kprintf("%s uart[%d] scan round finished, %d seconds idle before next scan\n", get_char_time(), context->uart_no, (int)(CYCLE_LOOP_IDLE_TICKS / RT_TICK_PER_SECOND));
 }
 
-/* 空闲期满或档案被删除后，从地址1开始新一轮识别并开放该端口的抄读调度。 */
+/* 空闲期满后，从地址1开始新一轮识别并开放该端口的抄读调度。 */
 static void cycle_loop_restart_uart(Cycle_Loop_Uart_Context_t *context)
 {
     context->phase = CYCLE_LOOP_PHASE_PROBE;
@@ -520,7 +522,7 @@ static void cycle_loop_handle_feature_response(Cycle_Loop_Uart_Context_t *contex
         rt_kprintf("%s uart[%d] addr[%d] matched protocol[%d], feature[%u], range[%u, %u]\n", get_char_time(), context->uart_no, context->slave_addr, context->protocol_index, (unsigned int)feature_value, (unsigned int)context->feature_lower_limit, (unsigned int)context->feature_upper_limit);
         /* 识别成功后立即写入档案并保存Flash，无论保存结果如何都结束本轮识别。 */
         if(cycle_loop_add_matched_archive(context) == RT_TRUE) {
-            cycle_loop_sleep_uart(context); /* 建档成功：端口交由周期抄读，档案删除后再重新识别。 */
+            cycle_loop_sleep_uart(context); /* 建档成功：端口交由周期抄读，删档后保持休眠，仅重新上电才恢复自动识别。 */
         }
         else {
             rt_kprintf("%s uart[%d] matched device archive creation failed\n", get_char_time(), context->uart_no);
@@ -614,7 +616,7 @@ static uint8_t Inv_Archive_Idle_Uarts(void)
         g_scan_uarts[index].phase = CYCLE_LOOP_PHASE_PROBE;
         g_scan_uarts[index].slave_addr = CYCLE_LOOP_SCAN_ADDR_FIRST;
 
-        /* 端口已有有效档案时休眠，档案删除后由每秒复查重新开始识别。 */
+        /* 端口已有有效档案时休眠，运行期档案被删除后保持休眠，只有重新上电才重新判定。 */
         if(Inv_Archive_Port_Is_Occupied(g_scan_port_map[index].archive_port) != 0U) {
             g_scan_uarts[index].state = CYCLE_LOOP_SCAN_SLEEPING;
             rt_kprintf("%s uart[%d] port[%d] already has an archive, device scan skipped\n", get_char_time(), g_scan_port_map[index].uart_no, g_scan_port_map[index].archive_port);
@@ -702,9 +704,12 @@ void cycle_loop_thread_entry(void *parameter)
                ((context->state == CYCLE_LOOP_SCAN_READY) || (context->state == CYCLE_LOOP_SCAN_IDLE))) {
                 cycle_loop_sleep_uart(context);
             }
-            /* 休眠端口档案被删除时先空闲10秒，再重新开始自动识别。 */
+            /* 休眠端口档案被删除后保持休眠：端口继续交由周期抄读和透传，本上电周期内不再自动识别。 */
             if((port_occupied == RT_FALSE) && (context->state == CYCLE_LOOP_SCAN_SLEEPING)) {
-                cycle_loop_idle_uart(context, now);
+                if(context->suspend_logged == RT_FALSE) { /* 每只打一次，避免10ms节拍刷屏。 */
+                    context->suspend_logged = RT_TRUE;
+                    rt_kprintf("%s uart[%d] port[%d] archive removed, device scan suspended until reboot\n", get_char_time(), g_scan_port_map[index].uart_no, g_scan_port_map[index].archive_port);
+                }
             }
 
             /* 休眠端口不推进识别；等待响应时也必须进入，否则收帧和1秒超时会被永久跳过。 */
