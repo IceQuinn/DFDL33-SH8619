@@ -48,9 +48,10 @@ static rt_bool_t inv_proto_register_valid(const Inv_RegBlk_t *block, rt_bool_t i
     {
         return RT_FALSE;
     }
-    if(is_write == RT_TRUE) /* 控制点只能使用写单寄存器或写多个寄存器功能码。 */
+    if(is_write == RT_TRUE) /* 控制点只能使用写单寄存器或写多个寄存器功能码，写多寄存器同时接受标准0x10和厂家私有0x13。 */
     {
-        return ((function_code == 0x06U) && (block->reg_cnt == 1U)) || (function_code == 0x10U);
+        return ((function_code == 0x06U) && (block->reg_cnt == 1U)) ||
+               (function_code == 0x10U) || (function_code == 0x13U);
     }
     return (function_code == 0x03U) || (function_code == 0x04U); /* 采集点只接受保持寄存器或输入寄存器读功能码。 */
 }

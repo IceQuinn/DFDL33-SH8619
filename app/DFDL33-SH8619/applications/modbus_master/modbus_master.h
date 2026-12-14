@@ -27,6 +27,11 @@
 #define MODBUS_FUNC_READ_INPUT           0x04
 #define MODBUS_FUNC_WRITE_SINGLE         0x06
 #define MODBUS_FUNC_WRITE_MULTIPLE       0x10
+#define MODBUS_FUNC_WRITE_MULTIPLE_ALT   0x13 /* 部分厂家把写多寄存器定义为0x13，请求帧、响应帧和异常帧格式与0x10完全一致。 */
+
+/* 判断功能码是否属于写多寄存器类：0x10为Modbus标准功能码，0x13为厂家私有码但报文格式相同。 */
+#define MODBUS_IS_WRITE_MULTIPLE(fc) \
+    (((fc) == MODBUS_FUNC_WRITE_MULTIPLE) || ((fc) == MODBUS_FUNC_WRITE_MULTIPLE_ALT))
 
 #define MODBUS_EXCEPTION_ILLEGAL_DATA_ADDRESS 0x02U /* 请求的寄存器地址或寄存器范围不被从站支持。 */
 
@@ -67,7 +72,7 @@ modbus_m_parse_result modbus_m_read_response(uint8_t slave_addr,
                                              uint16_t *register_count,
                                              uint8_t *exception_code);
 
-/* 组成06或10功能码的Modbus RTU写保持寄存器请求帧。 */
+/* 组成06、10或13功能码的Modbus RTU写保持寄存器请求帧。 */
 rt_err_t modbus_m_write_request(uint8_t slave_addr,
                                 uint8_t function_code,
                                 uint16_t start_addr,

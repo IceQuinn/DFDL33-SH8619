@@ -514,13 +514,13 @@ static rt_bool_t inv_control_prereg_config_valid(const Inv_CtrlDefaultRegBlk_t *
     if(prereg->reg_addr == INVERTER_PROTOCOL_REGISTER_UNUSED) {
         return RT_FALSE;
     }
-    /* 前置写同样只能使用06或10功能码，寄存器数量不能超过内部容量。 */
+    /* 前置写同样只能使用06、10或13功能码，寄存器数量不能超过内部容量。 */
     if((prereg->reg_cnt == 0U) || (prereg->reg_cnt > INV_CONTROL_REGISTER_MAX)) {
         return RT_FALSE;
     }
     if(((prereg->write_func_code == MODBUS_FUNC_WRITE_SINGLE) && (prereg->reg_cnt != 1U)) ||
        ((prereg->write_func_code != MODBUS_FUNC_WRITE_SINGLE) &&
-        (prereg->write_func_code != MODBUS_FUNC_WRITE_MULTIPLE))) {
+        (MODBUS_IS_WRITE_MULTIPLE(prereg->write_func_code) == 0))) {
         return RT_FALSE;
     }
     return RT_TRUE;
@@ -649,13 +649,13 @@ static Inv_Control_Result_t inv_control_get_active(const Inv_Control_Request_t *
     if((active->reg_addr == INVERTER_PROTOCOL_REGISTER_UNUSED) ||
        (active->reg_count == 0U) || (active->reg_count > INV_CONTROL_REGISTER_MAX) ||
        ((active->function_code != MODBUS_FUNC_WRITE_SINGLE) &&
-        (active->function_code != MODBUS_FUNC_WRITE_MULTIPLE))) {
+        (MODBUS_IS_WRITE_MULTIPLE(active->function_code) == 0))) {
         return INV_CONTROL_RESULT_UNSUPPORTED;
     }
 
-    /* 06功能码只能写一个寄存器，10功能码数量还必须符合Modbus上限。 */
+    /* 06功能码只能写一个寄存器，10或13功能码数量还必须符合Modbus上限。 */
     if(((active->function_code == MODBUS_FUNC_WRITE_SINGLE) && (active->reg_count != 1U)) ||
-       ((active->function_code == MODBUS_FUNC_WRITE_MULTIPLE) &&
+       (MODBUS_IS_WRITE_MULTIPLE(active->function_code) &&
         (active->reg_count > MODBUS_WRITE_REG_MAX))) {
         return INV_CONTROL_RESULT_UNSUPPORTED;
     }
