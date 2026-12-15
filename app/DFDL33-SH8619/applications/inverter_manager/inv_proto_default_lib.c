@@ -619,7 +619,7 @@ Inv_ProtoData_Qt_Id_t g_inv_Qt[] = {    // 总无功功率寄存器
     {INV_MFR_SAJ_2,       {24607,        2,            0x03,   TYPE_I32, Type_Byte_ABCD,     3,      0}},
     {INV_MFR_JINLONG_1,   {3055,         2,            0x04,   TYPE_I32, Type_Byte_ABCD,     3,      0}},
     {INV_MFR_SOFAR_1,     {1158,         1,            0x03,   TYPE_I16, Type_Byte_ABCD,     2,      0}},
-    {INV_MFR_SOFAR_2,     {16,           1,            0x03,   TYPE_U16, Type_Byte_ABCD,     2,      0}},
+    {INV_MFR_SOFAR_2,     {16,           1,            0x03,   TYPE_I16, Type_Byte_ABCD,     2,      0}},
     {INV_MFR_SINENG_1,    {31020,        2,            0x04,   TYPE_I32, Type_Byte_ABCD,     3,      0}},
     {INV_MFR_SINENG_2,    {1003,         1,            0x04,   TYPE_U16, Type_Byte_ABCD,     2,      0}},
     {INV_MFR_AUXSOL_1,    {10005,        1,            0x04,   TYPE_I16, Type_Byte_ABCD,     2,      0}},
