@@ -3,6 +3,8 @@ Debug/
 .svn/
 .workbuddy/
 app/DFDL33-SH8619/Debug/
+app/DFDL33-SH8619-3/Debug/
+app/DFDL33-SH8619-4/Debug/
 tools/serial_assistant/
 tools/InverterModbusSim/
 output/
