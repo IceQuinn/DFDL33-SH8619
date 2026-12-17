@@ -8,6 +8,7 @@
 #include "rng_buf.h"
 
 #include "HJ02C.h"
+#include <rthw.h>
 #include "led.h"
 
 #define DBG_TAG "dlt645"
@@ -75,7 +76,7 @@ int32_t DLT645_Pack_Deal(uint8_t *bufPtr, uint16_t PackLen, uint8_t **newPackPtr
             if(ucCheckSum == bufPtr[i+usLenLeft-2])
             {
                 ucDataLen = bufPtr[i+9];
-                if (ucDataLen > D07_DATA_MAX_NR)
+                if ((uint16_t)ucDataLen + D07_FRAME_LEN_MIN != usLenLeft)
                 {
                     return -1;
                 }
@@ -319,11 +320,17 @@ void dlt645_deal(uint8_t uart_no, uint8_t *dlt645_addr, uint8_t *bufPtr, uint16_
             switch(DLT645_Pack.D0_D4)
             {
                 case E_D07_CTRL_READ_DATA:
+                    if(DLT645_Pack.Data_Length < 4U) {
+                        break;
+                    }
                     // 处理读数据
                     rt_memcpy(&DLT645_Pack.Ruler_ID, &newPackPtr[10], 4);
                     dlt645_ctrl_read_data(E_D07_CTRL_READ_DATA, DLT645_Pack.Ruler_ID, uart_no);
                     break;
                 case E_D07_CTRL_WRITE_DATA:
+                    if(DLT645_Pack.Data_Length < 4U) {
+                        break;
+                    }
                     // 处理写数据
                     rt_memcpy(&DLT645_Pack.Ruler_ID, &newPackPtr[10], 4);
                     DLT645_Pack.Data_Length = newPackPtr[9] - 4;
@@ -331,6 +338,9 @@ void dlt645_deal(uint8_t uart_no, uint8_t *dlt645_addr, uint8_t *bufPtr, uint16_
                     dlt645_ctrl_write_data(E_D07_CTRL_WRITE_DATA, DLT645_Pack.Ruler_ID, DLT645_Pack.Data, DLT645_Pack.Data_Length, uart_no);
                     break;
                 case E_D07_CTRL_PRIVATE_GSE:
+                    if(DLT645_Pack.Data_Length < 4U) {
+                        break;
+                    }
 //                    rt_kprintf("Receive Private645\n");
                     rt_memcpy(&DLT645_Pack.Ruler_ID, &newPackPtr[10], 4);
                     DLT645_Pack.Data_Length = newPackPtr[9] - 4;
@@ -399,8 +409,19 @@ void Dlt645_Init(void)
 void dlt645_rx_callback(void *ptr, uint16_t len, uint16_t buf_source)
 {
     struct rngbuf_queue queue = {buf_source, len};
+    rt_base_t level;
+
+    if((ptr == RT_NULL) || (len == 0U)) {
+        return;
+    }
+    level = rt_hw_interrupt_disable();
+    if((sizeof(queue) + len) > RngBufFreeSize(&dlt645_rng)) {
+        rt_hw_interrupt_enable(level);
+        return;
+    }
     RngBufWrite(&dlt645_rng, &queue, sizeof(queue));
     RngBufWrite(&dlt645_rng, ptr, len);
+    rt_hw_interrupt_enable(level);
 
     //释放信号量，线程中去获取报文
     rt_sem_release(&sem_dlt645);
@@ -409,11 +430,13 @@ void dlt645_rx_callback(void *ptr, uint16_t len, uint16_t buf_source)
 void dlt645_rx_get(void *ptr, uint16_t *len, uint16_t *buf_source)
 {
     struct rngbuf_queue queue = {0};
+    rt_base_t level = rt_hw_interrupt_disable();
     RngBufRead(&dlt645_rng, &queue, sizeof(queue));
     *buf_source = queue.buf_source;
     *len = queue.len;
 
     RngBufRead(&dlt645_rng, ptr, queue.len);
+    rt_hw_interrupt_enable(level);
 }
 
 rt_err_t dlt645_data_ack(uint16_t uart_no, const void *buffer, rt_size_t size)

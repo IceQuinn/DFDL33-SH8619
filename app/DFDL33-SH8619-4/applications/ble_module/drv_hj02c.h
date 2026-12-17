@@ -21,7 +21,7 @@ void HJ02C_IRQ_irq_enable(void);
 rt_err_t wait_irq_high(uint32_t timeout_ms);
 rt_err_t wait_irq_low(uint32_t timeout_ms);
 rt_size_t hj02c_spi_send(struct rt_spi_device *device, const void *buf, rt_size_t len);
-rt_size_t hj02c_spi_recv(struct rt_spi_device *device, void *buf);
+rt_size_t hj02c_spi_recv(struct rt_spi_device *device, void *buf, rt_size_t capacity);
 
 #endif
 

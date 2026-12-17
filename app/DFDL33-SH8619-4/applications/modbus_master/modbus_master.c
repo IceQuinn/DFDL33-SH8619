@@ -197,7 +197,7 @@ modbus_m_parse_result modbus_m_read_response(uint8_t slave_addr,
     return MODBUS_M_PARSE_OK;
 }
 
-/* 根据写功能码、起始地址和寄存器数据组成06或10功能码请求帧。 */
+/* 根据写功能码、起始地址和寄存器数据组成06、10或13功能码请求帧。 */
 rt_err_t modbus_m_write_request(uint8_t slave_addr,
                                 uint8_t function_code,
                                 uint16_t start_addr,
@@ -238,8 +238,8 @@ rt_err_t modbus_m_write_request(uint8_t slave_addr,
         frame[5] = (uint8_t)registers[0];
         request_len = MODBUS_WRITE_SINGLE_REQUEST_LEN;
     }
-    /* 10功能码允许一次写入1～123个连续保持寄存器。 */
-    else if(function_code == MODBUS_FUNC_WRITE_MULTIPLE) {
+    /* 10或13功能码允许一次写入1～123个连续保持寄存器，两者报文格式完全一致。 */
+    else if(MODBUS_IS_WRITE_MULTIPLE(function_code)) {
         request_len = MODBUS_WRITE_MULTI_BASE_LEN + register_count * 2U;
 
         if((register_count > MODBUS_WRITE_REG_MAX) || (frame_size < request_len)) {
@@ -260,7 +260,7 @@ rt_err_t modbus_m_write_request(uint8_t slave_addr,
             frame[8U + index * 2U] = (uint8_t)registers[index];
         }
     }
-    /* 当前写接口只支持06和10功能码。 */
+    /* 当前写接口只支持06、10和13功能码。 */
     else {
         return -RT_EINVAL;
     }
@@ -272,7 +272,7 @@ rt_err_t modbus_m_write_request(uint8_t slave_addr,
     return RT_EOK;
 }
 
-/* 解析06或10功能码写响应，并校验回显的地址、数值或寄存器数量。 */
+/* 解析06、10或13功能码写响应，并校验回显的地址、数值或寄存器数量。 */
 modbus_m_parse_result modbus_m_write_response(uint8_t slave_addr,
                                               uint8_t function_code,
                                               uint16_t start_addr,
@@ -294,15 +294,15 @@ modbus_m_parse_result modbus_m_write_response(uint8_t slave_addr,
 
     /* 请求参数、响应指针或功能码无效时停止解析。 */
     if((slave_addr < MODBUS_SLAVE_ADDR_MIN) || (slave_addr > MODBUS_SLAVE_ADDR_MAX) ||
-       ((function_code != MODBUS_FUNC_WRITE_SINGLE) && (function_code != MODBUS_FUNC_WRITE_MULTIPLE)) ||
+       ((function_code != MODBUS_FUNC_WRITE_SINGLE) && (MODBUS_IS_WRITE_MULTIPLE(function_code) == 0)) ||
        (registers == RT_NULL) || (register_count == 0U) ||
        (frame == RT_NULL) || (exception_code == RT_NULL)) {
         return MODBUS_M_PARSE_INVALID_ARGUMENT;
     }
 
-    /* 06只允许一个寄存器，10写寄存器数量不能超过协议上限。 */
+    /* 06只允许一个寄存器，10或13写寄存器数量不能超过协议上限。 */
     if(((function_code == MODBUS_FUNC_WRITE_SINGLE) && (register_count != 1U)) ||
-       ((function_code == MODBUS_FUNC_WRITE_MULTIPLE) && (register_count > MODBUS_WRITE_REG_MAX))) {
+       (MODBUS_IS_WRITE_MULTIPLE(function_code) && (register_count > MODBUS_WRITE_REG_MAX))) {
         return MODBUS_M_PARSE_INVALID_ARGUMENT;
     }
 
@@ -357,8 +357,8 @@ modbus_m_parse_result modbus_m_write_response(uint8_t slave_addr,
         return MODBUS_M_PARSE_LENGTH_ERROR;
     }
 
-    /* 10响应必须回显本次写入的寄存器数量。 */
-    if((function_code == MODBUS_FUNC_WRITE_MULTIPLE) && (response_value != register_count)) {
+    /* 10或13响应必须回显本次写入的寄存器数量。 */
+    if(MODBUS_IS_WRITE_MULTIPLE(function_code) && (response_value != register_count)) {
         return MODBUS_M_PARSE_LENGTH_ERROR;
     }
 

@@ -19,6 +19,7 @@ typedef enum
     DLT645_CODEC_ASCII,         /* 按规范规定长度传输的ASCII字符数据。 */
     DLT645_CODEC_RAW,           /* 不做数值转换、按原始字节组织的数据。 */
     DLT645_CODEC_CUSTOM,        /* 日期、档案或混合数据块等由点处理函数自行编解码。 */
+    DLT645_CODEC_BLE_MONITOR,   /* 蓝牙监听开关：读写均为1字节状态，由点处理函数自行编解码。 */
 } Dlt645CodecTypeDef;
 
 /* 描述数据标识最低字节DI0的选择器含义，多个能力可通过按位或组合。 */
@@ -123,6 +124,18 @@ rt_err_t dlt645_write_poll_interval(const Dlt645PointTypeDef *point,
                                     uint8_t *response,
                                     uint16_t response_capacity,
                                     uint16_t *response_len);
+
+/* 读取04000E00蓝牙监听状态：固定返回1字节监听状态(00关闭/01监听中)。 */
+rt_err_t dlt645_read_ble_monitor(const Dlt645PointTypeDef *point, uint32_t id, uint8_t *data, uint16_t capacity, uint16_t *data_len);
+
+/* 写入04000E00蓝牙监听状态：01开启监听并重新计时，00关闭监听，其余取值按写值错误处理。 */
+rt_err_t dlt645_write_ble_monitor(const Dlt645PointTypeDef *point,
+                                  uint32_t id,
+                                  const uint8_t *data,
+                                  uint16_t data_len,
+                                  uint8_t *response,
+                                  uint16_t response_capacity,
+                                  uint16_t *response_len);
 
 /* 读取04E63002电压越限事件触发限值，返回2字节NNN.N限值和3字节NNNNNN持续时间。 */
 rt_err_t dlt645_read_volt_limit(const Dlt645PointTypeDef *point, uint32_t id, uint8_t *data, uint16_t capacity, uint16_t *data_len);

@@ -175,6 +175,9 @@ void Inv_Data_Init(void);
 /* 统一调度线程在指定串口识别结束后开放其抄读与控制，不清空实时缓存。 */
 void Inv_Data_Enable_Port(uint16_t uart_no);
 
+/* 记录第一路线路归属：识别态由识别状态机独占，休眠交接后才放开抄读侧。 */
+void Inv_Data_Set_Scan_Active(uint16_t uart_no, rt_bool_t active);
+
 /* 非阻塞推进所有已开放端口一次，并维护运行状态。 */
 void Inv_Data_Poll_Step(rt_tick_t now);
 
@@ -187,6 +190,12 @@ void Inv_Data_Poll_Loop(void);
 /* 串口管理层调用本接口提交周期抄读阶段收到的一帧完整响应。 */
 rt_err_t Inv_Data_Rx_Frame(uint16_t uart_no, const uint8_t *frame, uint16_t frame_len);
 
+/* Called by the 645 worker; queues one request and returns the matched RTU reply. */
+rt_err_t Inv_Ble_Trans_Exchange(uint16_t uart_no, const uint8_t *frame, uint16_t frame_len,
+                                uint8_t *response, uint16_t capacity, uint16_t *response_len);
+/* Do not mirror the active diagnostic transaction into the separate monitor stream. */
+rt_bool_t Inv_Ble_Trans_Active(uint16_t uart_no);
+
 /* 在线程中提交完整请求，新帧覆盖旧待发送帧，并取消旧在途请求的回复转发资格。 */
 rt_err_t Inv_Forward_Submit(uint16_t secondary_uart_no, const uint8_t *frame, uint16_t frame_len);
 
@@ -198,6 +207,9 @@ void Inv_Forward_Consume_Allowance(uint16_t primary_uart_no);
 
 /* 在自动识别请求之间推进透明转发，返回RT_TRUE表示本轮识别不能使用该第一路。 */
 rt_bool_t Inv_Forward_Scan_Step(uint16_t primary_uart_no, rt_tick_t now);
+
+/* 由自动识别在收发结束点和空闲期调用，只推进蓝牙透传与第二路转发，返回RT_TRUE表示线路被占用。 */
+rt_bool_t Inv_Data_Cycle_Gap_Step(uint16_t primary_uart_no, rt_tick_t now);
 
 /* 异步提交逆变器控制请求，返回RT_EOK仅表示请求已经进入目标端口队列。 */
 rt_err_t Inv_Control_Submit(const Inv_Control_Request_t *request);

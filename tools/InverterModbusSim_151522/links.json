@@ -14,6 +14,12 @@
           "slave_addr": 1,
           "template_name": "三晶PLUS-R5",
           "enabled": true
+        },
+        {
+          "name": "设备2",
+          "slave_addr": 24,
+          "template_name": "华为SUN2000",
+          "enabled": true
         }
       ]
     }
