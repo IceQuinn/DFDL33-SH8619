@@ -42,6 +42,7 @@ typedef enum Enum_Inv_Mfr_Id
     INV_MFR_CHNT_2,
     INV_MFR_AFORE_1,
     INV_MFR_HUAWEIEMMA,
+    INV_MFR_GWTIME_1,
     INV_MFR_MAX
 }Enum_Inv_Mfr_Id_t;
 // ----------------------------------------------------厂家信息
@@ -249,6 +250,7 @@ Inv_Mfr_Id_t g_inv_mfr[] = {    // 厂家信息
     {INV_MFR_CHNT_2,    {"CHNT2",                   0x0100}},   // 正泰SCA100-120-125KTL-DO
     {INV_MFR_AFORE_1,   {"AFORE1",                  0x0100}},   // 艾伏（正泰50-60KW.CPS SCA50-60KTL-F逆变器）
     {INV_MFR_HUAWEIEMMA,{"EMMA",                    0x0100}},   // 华为EMMA
+    {INV_MFR_GWTIME_1,  {"GWTIME1",                 0x0100}},   // 吉瓦时代MPPT
 
 };
 
@@ -317,6 +319,7 @@ Inv_ProtoData_Ua_Id_t g_inv_Ua[] = {    // A相电压寄存器
     {INV_MFR_CHNT_2,      {31,           1,            0x04,   TYPE_U16, Type_Byte_ABCD,     1,      0}},
     {INV_MFR_AFORE_1,     {507,          1,            0x04,   TYPE_U16, Type_Byte_ABCD,     1,      0}},
     {INV_MFR_HUAWEIEMMA,  {32069,        1,            0x03,   TYPE_U16, Type_Byte_ABCD,     1,      0}},
+    {INV_MFR_GWTIME_1,    {41106,        1,            0x03,   TYPE_U16, Type_Byte_ABCD,     1,      0}},
 
 };
 
@@ -422,6 +425,7 @@ Inv_ProtoData_Ia_Id_t g_inv_Ia[] = {    // A相电流寄存器
     {INV_MFR_CHNT_2,      {34,           1,            0x04,   TYPE_U16, Type_Byte_ABCD,     1,      0}},
     {INV_MFR_AFORE_1,     {510,          1,            0x04,   TYPE_I16, Type_Byte_ABCD,     2,      0}},
     {INV_MFR_HUAWEIEMMA,  {32072,        2,            0x03,   TYPE_I32, Type_Byte_ABCD,     3,      0}},
+    {INV_MFR_GWTIME_1,    {41107,        1,            0x03,   TYPE_I16, Type_Byte_ABCD,     1,      0}},
 
 };
 
@@ -578,6 +582,7 @@ Inv_ProtoData_Pt_Id_t g_inv_Pt[] = {    // 总功率寄存器
     {INV_MFR_CHNT_2,      {29,           1,            0x04,   TYPE_U16, Type_Byte_ABCD,     1,      0}},
     {INV_MFR_AFORE_1,     {522,          2,            0x04,   TYPE_I32, Type_Byte_ABCD,     3,      0}},
     {INV_MFR_HUAWEIEMMA,  {32080,        2,            0x03,   TYPE_I32, Type_Byte_ABCD,     3,      0}},
+    {INV_MFR_GWTIME_1,    {41101,        1,            0x03,   TYPE_U16, Type_Byte_ABCD,     1,      0}},
 
 };
 
@@ -725,6 +730,7 @@ Inv_daily_energy_Id_t g_inv_daily_energy[] = {    // 日发电量寄存器
     {INV_MFR_CHNT_2,      {24,           1,            0x04,   TYPE_U16, Type_Byte_ABCD,     1,      0}},
     {INV_MFR_AFORE_1,     {1000,         1,            0x04,   TYPE_U16, Type_Byte_ABCD,     1,      0}},
     {INV_MFR_HUAWEIEMMA,  {32114,        2,            0x03,   TYPE_U32, Type_Byte_ABCD,     2,      0}},
+    {INV_MFR_GWTIME_1,    {41435,        2,            0x03,   TYPE_U32, Type_Byte_ABCD,     1,      0}},
 
 };
 
@@ -819,6 +825,7 @@ Inv_pwr_on_Id_t g_inv_pwr_on[] = {    // 逆变器开机控制寄存器
     {INV_MFR_CHNT_2,      {4096,         1,            0x06,   TYPE_U16, Type_Byte_ABCD,     0,      0,      43690}},
     {INV_MFR_AFORE_1,     {206,          1,            0x10,   TYPE_U32, Type_Byte_ABCD,     0,      0,      1}},
     {INV_MFR_HUAWEIEMMA,  {40200,        1,            0x06,   TYPE_U16, Type_Byte_ABCD,     0,      0,      0}},
+    {INV_MFR_GWTIME_1,    {43001,        1,            0x06,   TYPE_U16, Type_Byte_ABCD,     0,      0,      1}},
 
 };
 
@@ -860,6 +867,7 @@ Inv_pwr_off_Id_t g_inv_pwr_off[] = {    // 逆变器关机控制寄存器
     {INV_MFR_CHNT_2,      {4096,         1,            0x06,   TYPE_U16, Type_Byte_ABCD,     0,      0,      21845}},
     {INV_MFR_AFORE_1,     {206,          1,            0x10,   TYPE_U32, Type_Byte_ABCD,     0,      0,      0}},
     {INV_MFR_HUAWEIEMMA,  {40201,        1,            0x06,   TYPE_U16, Type_Byte_ABCD,     0,      0,      0}},
+    {INV_MFR_GWTIME_1,    {43001,        1,            0x06,   TYPE_U16, Type_Byte_ABCD,     0,      0,      0}},
 
 };
 
@@ -1038,6 +1046,7 @@ Inv_active_pwr_pct_ctrl_Id_t g_inv_active_pwr_pct_ctrl[] = {    // 有功功率�
     {INV_MFR_CHNT_2,      {4097,         1,            0x06,   TYPE_U16, Type_Byte_ABCD,     1,      0}, {4097,         1,            0x03,   TYPE_U16, Type_Byte_ABCD,     1,      0}},
     {INV_MFR_AFORE_1,     {1502,         1,            0x06,   TYPE_U16, Type_Byte_ABCD,     1,      0}, {1502,         1,            0x03,   TYPE_U16, Type_Byte_ABCD,     1,      0}},
     {INV_MFR_HUAWEIEMMA,  {40125,        1,            0x06,   TYPE_U16, Type_Byte_ABCD,     1,      0}, {40125,        1,            0x03,   TYPE_U16, Type_Byte_ABCD,     1,      0}},
+    {INV_MFR_GWTIME_1,    {42010,        1,            0x06,   TYPE_I16, Type_Byte_ABCD,     2,      0}, {42010,        1,            0x03,   TYPE_I16, Type_Byte_ABCD,     2,      0}},
 };
 
 

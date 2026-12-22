@@ -292,10 +292,11 @@ rt_err_t hj02c_reset(void)
 MSH_CMD_EXPORT(hj02c_reset, hj02c_reset);
 
 /* 恢复出厂 */
-rt_err_t hj02c_factory(void)
+rt_err_t hj02c_factory_reset(void)
 {
     return hj02c_send_set_cmd("<ST_FACTORY=1>");
 }
+MSH_CMD_EXPORT(hj02c_factory_reset, hj02c_factory_reset);
 
 /* 主动断开连接 */
 rt_err_t hj02c_disconnect(void)
@@ -314,17 +315,17 @@ rt_err_t hj02c_basic_init(void)
 
     rt_thread_mdelay(1000); // 等待 SPI4 初始化完成
 
-    if (hj02c_factory() != RT_EOK)
-    {
-        rt_kprintf("hj02c factory failed\n");
-        return RT_ERROR;
-    }
-    rt_thread_mdelay(500);
+//    if (hj02c_factory_reset() != RT_EOK)
+//    {
+//        rt_kprintf("hj02c factory failed\n");
+//        return RT_ERROR;
+//    }
+//    rt_thread_mdelay(500);
 
     if(hj02c_read_cmd("<RD_SOFT_VERSION>", ver, sizeof(ver)) != RT_EOK)
     {
             rt_kprintf("hj02c read verssion failed\n");
-            return RT_ERROR;
+//            return RT_ERROR;
     }
     rt_kprintf("[HJ02C] reply data: %s\n", ver);
 
@@ -340,7 +341,7 @@ rt_err_t hj02c_basic_init(void)
     if (hj02c_set_name(BLE_Name) != RT_EOK)
     {
         rt_kprintf("hj02c set name failed\n");
-        return RT_ERROR;
+//        return RT_ERROR;
     }
     rt_thread_mdelay(500);
 
