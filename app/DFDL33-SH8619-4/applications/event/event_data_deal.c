@@ -431,6 +431,8 @@ void Show_Event_Records_By_Type(uint8_t event_class)
                 break;
             }
             case ETP_VOLT_OVER_LIMIT:{
+                p_base = &Event_Management[event_class].buf[
+                                sizeof(struct Event_Digest_Str) + sizeof(struct Event_Desc_Str) + 2];
                 VoltageOverLimit_t *p = (VoltageOverLimit_t *)(p_base + actual_idx * sizeof(VoltageOverLimit_t));
                 rt_kprintf("%d\t20%02d-%02d-%02d %02d:%02d:%02d\t20%02d-%02d-%02d %02d:%02d:%02d\n",
                            seq,
