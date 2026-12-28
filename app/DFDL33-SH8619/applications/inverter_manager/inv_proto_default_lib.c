@@ -51,11 +51,6 @@ typedef struct Inv_Mfr_Id{
     Enum_Inv_Mfr_Id_t mfr_id; /* 用于把厂家信息装配到同编号默认协议。 */
     Inv_MfrInfo_t mfr_info;   /* 厂家ASCII名称和规约版本。 */
 }Inv_Mfr_Id_t;
-// ----------------------------------------------------厂家特征数据
-typedef struct Inv_Feature_Id{
-    Enum_Inv_Mfr_Id_t mfr_id; /* 用于把特征配置装配到同编号默认协议。 */
-    Inv_Feature_t feature;     /* 自动识别使用的特征寄存器配置和有效范围。 */
-}Inv_Feature_Id_t;
 // ----------------------------------------------------厂家数据类
 typedef struct Inv_ProtoData_Ua_Id{ // A相电压
     Enum_Inv_Mfr_Id_t mfr_id; /* 当前A相电压配置所属厂家编号。 */
@@ -238,7 +233,7 @@ Inv_Mfr_Id_t g_inv_mfr[] = {    // 厂家信息
     {INV_MFR_SOFAR_1,   {"SOFAR1",                  0x0100}},   // 首航1
     {INV_MFR_SOFAR_2,   {"SOFAR2",                  0x0100}},   // 首航2 50-70kW
     {INV_MFR_SINENG_1,  {"SINENG1",                 0x0100}},   // 上能 后台 Modbus RTU 对外通信协议  V0.0.9
-    {INV_MFR_SINENG_2,  {"SINENG2",                 0x0100}},   // 上能 大功率组串式光伏并网逆变器MODBUS 通信协议 V0.0.4 
+    {INV_MFR_SINENG_2,  {"SINENG2",                 0x0100}},   // 上能 大功率组串式光伏并网逆变器MODBUS 通信协议 V0.0.4
     {INV_MFR_AUXSOL_1,  {"AUXSOL",                  0x0100}},   // 奥克斯
     {INV_MFR_TEBA_1,    {"TEBA",                    0x0100}},   // 特变电工
     {INV_MFR_AISIWEI_1, {"AISIWEI",                 0x0100}},   // 爱士惟
@@ -284,9 +279,10 @@ Inv_Feature_Id_t g_inv_feature[] = {    // 厂家特征数据
     {INV_MFR_CSI_1,       {33038,        1,            0x04,   TYPE_I16, Type_Byte_ABCD,     2,      0,            98,                  102}},      // 三相功率因数,范围取0.98~1.02
     {INV_MFR_CHNT_1,      {12288,        1,            0x03,   TYPE_U16, Type_Byte_ABCD,     0,      0,            2000,               2099}},      // 日期年，范围取2000~2099
     {INV_MFR_CHNT_2,      {4100,         1,            0x03,   TYPE_U16, Type_Byte_ABCD,     0,      0,            0x2000,           0x2099}},      // 日期年，范围取2000~2099
+    {INV_MFR_CWH030_1,    {271,          1,            0x04,   TYPE_U16, Type_Byte_ABCD,     0,      0,            4950,               5050}},      // 电网频率,范围取49.5~50.5
     {INV_MFR_AFORE_1,     {500,          1,            0x03,   TYPE_U16, Type_Byte_ABCD,     0,      0,            3329,              25356}},      // 年月,高字节13~99,低字节1~12,组合范围为0x0D01~0x630C
-    {INV_MFR_HUAWEI_2,    {32200,        2,            0x03,   TYPE_U32, Type_Byte_ABCD,     0,      0,       946684800,         3155759999}},      // 纪元秒,本地时间
-    {INV_MFR_CWH030_1,    {5,            1,            0x03,   TYPE_U16, Type_Byte_ABCD,     0,      0,       946684800,         3155759999}},      // 纪元秒,本地时间
+    {INV_MFR_HUAWEI_2,    {32200,        2,            0x03,   TYPE_U32, Type_Byte_ABCD,     0,      0,            946684800,    3155759999}},      // 纪元秒,本地时间
+    
 };
 
 
@@ -1401,6 +1397,17 @@ void inv_proto_default_lib_init(void)
     }
 
     inv_prereg_check_tables();
+}
+
+/* 取得内置厂家特征表的只读首地址及有效行数，供自动识别按表内行序发送特征请求。
+ * 行顺序就是扫描顺序，调用方不得修改表内容。 */
+const Inv_Feature_Id_t *Inv_Feature_Get_Table(uint16_t *count)
+{
+    if(count == RT_NULL) {
+        return RT_NULL;
+    }
+    *count = (uint16_t)INV_ARRAY_COUNT(g_inv_feature);
+    return g_inv_feature;
 }
 
 #undef INV_COPY_MFR_POINT

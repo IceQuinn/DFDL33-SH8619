@@ -382,6 +382,16 @@ typedef struct Inv_PreRegLib
 typedef char Inv_PreRegLibSizeCheck_t[
     (sizeof(Inv_PreRegLib_t) == INV_PREREG_LIB_SIZE) ? 1 : -1];
 
+/* 厂家特征数据表的一行：按厂家编号记录该厂家自动识别使用的特征寄存器与有效范围。
+ * 特征表g_inv_feature的行顺序即自动识别的扫描顺序，同一厂家只占一行。
+ * 厂家编号在本头文件中只按uint8_t保存，取值仍与inv_proto_default_lib.c中的厂家枚举值一致，
+ * 对应RAM协议库槽位下标，由厂家编号枚举约束。 */
+typedef struct Inv_Feature_Id
+{
+    uint8_t mfr_id;           /* 该行特征配置所属厂家编号，对应RAM协议库槽位下标。 */
+    Inv_Feature_t feature;    /* 自动识别使用的特征寄存器配置和有效范围。 */
+} Inv_Feature_Id_t;
+
 /* 全局逆变器协议库，数组下标范围为0~99，前4项分别对应阳光、华为、固德威和锦浪。 */
 extern Inv_ProtoLib_t g_inv_proto_lib;
 
@@ -411,6 +421,10 @@ void Inv_Proto_Init(void);
 
 /* 按1～100协议序号取得前置配置，越界返回NULL。 */
 const Inv_ProtoPreReg_t *Inv_PreReg_Get(uint16_t proto_number);
+
+/* 取得内置厂家特征表的只读首地址，返回的有效行数由行数输出参数给出；
+ * 表中每行顺序即自动识别发送特征请求的顺序。指针为空或count为空时返回RT_NULL。 */
+const Inv_Feature_Id_t *Inv_Feature_Get_Table(uint16_t *count);
 
 #ifdef __cplusplus
 }

@@ -51,7 +51,8 @@ typedef struct Cycle_Loop_Uart_Context {
     uint16_t uart_no;                   /* 串口管理层使用的通道下标，例如UART1_NO。 */
     Cycle_Loop_Scan_Phase_t phase;      /* 当前处于固定探测阶段还是协议识别阶段。 */
     Cycle_Loop_Scan_State_t state;      /* 当前串口状态机状态。 */
-    uint16_t protocol_index;            /* 协议识别阶段正在测试的协议库下标。 */
+    uint16_t feature_index;             /* 特征识别阶段正在测试的特征表行号，按表内行序递增。 */
+    uint16_t protocol_index;            /* 当前特征行对应的厂家协议库槽位下标，用于建档与日志。 */
     uint16_t feature_reg_addr;          /* 当前协议的特征寄存器起始地址。 */
     uint32_t feature_lower_limit;       /* 用于判断协议是否匹配的特征下限值。 */
     uint32_t feature_upper_limit;       /* 用于判断协议是否匹配的特征上限值。 */
@@ -177,7 +178,7 @@ static void cycle_loop_sleep_uart(Cycle_Loop_Uart_Context_t *context)
 static void cycle_loop_idle_uart(Cycle_Loop_Uart_Context_t *context, rt_tick_t now)
 {
     context->phase = CYCLE_LOOP_PHASE_PROBE;
-    context->protocol_index = 0U;
+    context->feature_index = 0U;
     context->slave_addr = CYCLE_LOOP_SCAN_ADDR_FIRST;
     context->rx_ready = RT_FALSE;
     context->idle_tick = now;
@@ -189,7 +190,7 @@ static void cycle_loop_idle_uart(Cycle_Loop_Uart_Context_t *context, rt_tick_t n
 static void cycle_loop_restart_uart(Cycle_Loop_Uart_Context_t *context)
 {
     context->phase = CYCLE_LOOP_PHASE_PROBE;
-    context->protocol_index = 0U;
+    context->feature_index = 0U;
     context->slave_addr = CYCLE_LOOP_SCAN_ADDR_FIRST;
     context->rx_ready = RT_FALSE;
     context->state = CYCLE_LOOP_SCAN_READY;
@@ -240,11 +241,11 @@ static void cycle_loop_advance_probe_addr(Cycle_Loop_Uart_Context_t *context)
     }
 }
 
-/* 当前特征请求未识别到协议时切换下一条协议，从站地址保持为固定探测响应地址。 */
+/* 当前特征请求未识别到协议时切换特征表下一行，从站地址保持为固定探测响应地址。 */
 static void cycle_loop_advance_protocol(Cycle_Loop_Uart_Context_t *context)
 {
-    ++context->protocol_index;
-    /* 从站地址保持不变，下一次调度只切换协议库中的特征寄存器配置。 */
+    ++context->feature_index;
+    /* 从站地址保持不变，下一次调度按特征表下一行重新组帧。 */
     context->state = CYCLE_LOOP_SCAN_READY;
 }
 
@@ -364,26 +365,50 @@ static void cycle_loop_send_probe_request(Cycle_Loop_Uart_Context_t *context)
     cycle_loop_send_frame(context, "probe", frame, frame_len); /* 统一完成打印、串口写入和超时起点记录。 */
 }
 
-/* 选择下一条有效协议，根据其特征寄存器组成报文并发送。 */
+/* 按特征表行序取下一行，用该行的特征寄存器配置组成报文并发送。 */
 static void cycle_loop_send_feature_request(Cycle_Loop_Uart_Context_t *context)
 {
-    /* 从当前协议下标开始查找下一条可以组成特征请求的有效协议。 */
-    while(context->protocol_index < INVERTER_PROTOCOL_LIBRARY_COUNT) {
-        const Inv_Proto_t *protocol;          /* 当前准备测试特征寄存器的协议对象。 */
-        Inv_Feature_t feature;                /* 从1字节对齐协议对象复制出的特征配置。 */
-        uint8_t frame[MODBUS_READ_REQUEST_LEN]; /* 当前协议的特征寄存器读请求报文。 */
-        uint16_t frame_len = 0U;              /* 特征请求组帧后的实际字节长度。 */
+    uint16_t feature_count = 0U;                    /* 特征表的有效行数。 */
+    const Inv_Feature_Id_t *feature_table;          /* 只读特征表首地址，行顺序即扫描顺序。 */
+    const Inv_Feature_Id_t *row;                    /* 当前准备测试的特征表行。 */
+    Inv_Feature_t feature;                          /* 从1字节对齐特征表行复制出的特征配置。 */
+    uint8_t frame[MODBUS_READ_REQUEST_LEN];         /* 当前特征行的寄存器读请求报文。 */
+    uint16_t frame_len = 0U;                        /* 特征请求组帧后的实际字节长度。 */
 
-        /* 无效协议不组帧，直接移动到下一条协议。 */
-        if(g_inv_proto_lib.valid[context->protocol_index] !=
-           INVERTER_PROTOCOL_VALID) {
-            ++context->protocol_index;  /* 无效协议不组帧，直接查找下一条协议。 */
+    feature_table = Inv_Feature_Get_Table(&feature_count);
+    if(feature_table == RT_NULL) {
+        cycle_loop_idle_uart(context, rt_tick_get()); /* 特征表不可用时本轮识别结束并进入空闲期。 */
+        return;
+    }
+
+    /* 从当前特征表行号开始查找下一条可以组成特征请求的行。 */
+    while(context->feature_index < feature_count) {
+        row = &feature_table[context->feature_index];
+
+        /* 厂家槽位无效时不组帧，直接移动到下一行；uint8_t厂家编号不会超过枚举最大有效值。 */
+        if(g_inv_proto_lib.valid[(uint16_t)row->mfr_id] != INVERTER_PROTOCOL_VALID) {
+            ++context->feature_index;
             continue;
         }
 
-        protocol = &g_inv_proto_lib.proto[context->protocol_index];
-        /* Inv_Proto_t按1字节对齐，先复制feature再读取其中的16位字段。 */
-        rt_memcpy(&feature, &protocol->feature, sizeof(feature));
+        /* Inv_Feature_Id_t按1字节对齐，先复制feature再读取其中的16位字段。 */
+        rt_memcpy(&feature, &row->feature, sizeof(feature));
+
+        /* 特征寄存器配置无效时跳过当前行，继续检查下一行。 */
+        if(modbus_m_read_request(context->slave_addr,
+                                 feature.read_func_code,
+                                 feature.reg_addr,
+                                 feature.reg_cnt,
+                                 frame,
+                                 sizeof(frame),
+                                 &frame_len) != RT_EOK) {
+            rt_kprintf("%s uart[%d] feature row[%d] has an invalid feature register\n", get_char_time(), context->uart_no, context->feature_index);
+            ++context->feature_index;
+            continue;
+        }
+
+        /* 记住本条请求对应的协议槽位和特征参数，供响应解析与建档使用。 */
+        context->protocol_index = (uint16_t)row->mfr_id; /* mfr_id为uint8_t，值等于厂家枚举编号。 */
         context->feature_reg_addr = feature.reg_addr;
         context->feature_lower_limit = feature.lower_limit;
         context->feature_upper_limit = feature.upper_limit;
@@ -391,25 +416,12 @@ static void cycle_loop_send_feature_request(Cycle_Loop_Uart_Context_t *context)
         context->feature_func_code = feature.read_func_code;
         context->feature_byte_order = feature.byte_order;
 
-        /* 特征寄存器配置无效时跳过当前协议，继续检查下一条协议。 */
-        if(modbus_m_read_request(context->slave_addr,
-                                 context->feature_func_code,
-                                 context->feature_reg_addr,
-                                 context->feature_reg_cnt,
-                                 frame,
-                                 sizeof(frame),
-                                 &frame_len) != RT_EOK) {
-            rt_kprintf("%s uart[%d] protocol[%d] has an invalid feature register\n", get_char_time(), context->uart_no, context->protocol_index);
-            ++context->protocol_index;
-            continue;
-        }
-
-        /* 一次只发送一个协议的特征请求，响应或超时后再切换protocol_index。 */
+        /* 一次只发送一行特征请求，响应或超时后再切换feature_index。 */
         cycle_loop_send_frame(context, "feature", frame, frame_len);
         return;
     }
 
-    cycle_loop_idle_uart(context, rt_tick_get()); /* 所有有效协议均已测试，本轮识别结束并进入空闲期。 */
+    cycle_loop_idle_uart(context, rt_tick_get()); /* 特征表全部行均已测试，本轮识别结束并进入空闲期。 */
 }
 
 /* 从接收邮箱安全取出一帧，复制完成后立即释放邮箱供接收线程继续使用。 */
@@ -465,9 +477,9 @@ static void cycle_loop_handle_probe_response(Cycle_Loop_Uart_Context_t *context,
         return;
     }
 
-    /* 固定探测只用于确认设备在线，协议识别必须从协议库下标0重新开始。 */
+    /* 固定探测只用于确认设备在线，特征识别必须从特征表第0行重新开始。 */
     context->phase = CYCLE_LOOP_PHASE_FEATURE;
-    context->protocol_index = 0U;
+    context->feature_index = 0U;
     context->state = CYCLE_LOOP_SCAN_READY;
 }
 
@@ -493,10 +505,10 @@ static void cycle_loop_handle_feature_response(Cycle_Loop_Uart_Context_t *contex
                                     &exception_code);
     cycle_loop_print_response(context, "feature", result, frame, frame_len);
 
-    /* 特征响应解析失败时不再等待超时，直接切换下一条有效协议。 */
+    /* 特征响应解析失败时不再等待超时，直接切换特征表下一行。 */
     if(result != MODBUS_M_PARSE_OK) {
-        rt_kprintf("%s uart[%d] feature reply rejected: %s, exception[%d]\n", get_char_time(), context->uart_no, modbus_m_parse_result_text(result), exception_code);
-        /* 已收到一帧后不再等待当前协议超时，解析失败直接查询下一条有效协议。 */
+        rt_kprintf("%s uart[%d] feature row[%d] reply rejected: %s, exception[%d]\n", get_char_time(), context->uart_no, context->feature_index, modbus_m_parse_result_text(result), exception_code);
+        /* 已收到一帧后不再等待当前行超时，解析失败直接查询特征表下一行。 */
         cycle_loop_advance_protocol(context);
         return;
     }
@@ -519,7 +531,7 @@ static void cycle_loop_handle_feature_response(Cycle_Loop_Uart_Context_t *contex
        (cycle_loop_feature_value_matches(feature_value,
                                          context->feature_lower_limit,
                                          context->feature_upper_limit) == RT_TRUE)) {
-        rt_kprintf("%s uart[%d] addr[%d] matched protocol[%d], feature[%u], range[%u, %u]\n", get_char_time(), context->uart_no, context->slave_addr, context->protocol_index, (unsigned int)feature_value, (unsigned int)context->feature_lower_limit, (unsigned int)context->feature_upper_limit);
+        rt_kprintf("%s uart[%d] addr[%d] matched protocol[%d] at feature row[%d], feature[%u], range[%u, %u]\n", get_char_time(), context->uart_no, context->slave_addr, context->protocol_index, context->feature_index, (unsigned int)feature_value, (unsigned int)context->feature_lower_limit, (unsigned int)context->feature_upper_limit);
         /* 识别成功后立即写入档案并保存Flash，无论保存结果如何都结束本轮识别。 */
         if(cycle_loop_add_matched_archive(context) == RT_TRUE) {
             cycle_loop_sleep_uart(context); /* 建档成功：端口交由周期抄读，删档后保持休眠，仅重新上电才恢复自动识别。 */
@@ -531,8 +543,8 @@ static void cycle_loop_handle_feature_response(Cycle_Loop_Uart_Context_t *contex
         return;
     }
 
-    rt_kprintf("%s uart[%d] protocol[%d] feature[%u] is outside range[%u, %u]\n", get_char_time(), context->uart_no, context->protocol_index, (unsigned int)feature_value, (unsigned int)context->feature_lower_limit, (unsigned int)context->feature_upper_limit);
-    cycle_loop_advance_protocol(context); /* 合法响应但特征不匹配时立即测试下一条协议。 */
+    rt_kprintf("%s uart[%d] protocol[%d] at feature row[%d], feature[%u] is outside range[%u, %u]\n", get_char_time(), context->uart_no, context->protocol_index, context->feature_index, (unsigned int)feature_value, (unsigned int)context->feature_lower_limit, (unsigned int)context->feature_upper_limit);
+    cycle_loop_advance_protocol(context); /* 合法响应但特征不匹配时立即测试特征表下一行。 */
 }
 
 /* 根据当前阶段把邮箱中的响应交给固定探测解析器或协议特征解析器。 */
